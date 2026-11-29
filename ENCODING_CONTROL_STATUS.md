@@ -23,6 +23,11 @@ instructions such as XER `ATTRIBUTE`, `UNTAGGED`, `USE-NIL`, or JER `ARRAY`,
 
 ## Accepted Syntax
 
+Inside an `ENCODING-CONTROL` section, write `AS` explicitly before a
+replacement value. The parser accepts quoted strings and unquoted identifiers
+as replacements. A directive without `AS` ends at its target, so consecutive
+directives can be separated by whitespace alone.
+
 Bracketed type prefixes:
 
 ```asn1

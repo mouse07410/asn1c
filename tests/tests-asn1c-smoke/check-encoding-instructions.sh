@@ -39,8 +39,10 @@ Packet ::= SEQUENCE {
 
 ENCODING-CONTROL XER
     GLOBAL-DEFAULTS MODIFIED-ENCODINGS
+    -- The dotted target without AS must leave DECIMAL as a separate directive.
+    TEXT Count.one
     DECIMAL Ratio
-    TEXT Count.one AS "uno"
+    TEXT Count.one AS uno
 END
 
 ENCODING-CONTROL JER

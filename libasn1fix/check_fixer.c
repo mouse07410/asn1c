@@ -31,6 +31,43 @@ static int check(const char *fname,
 static int post_fix_check(asn1p_t *asn);
 static int post_fix_check_element(asn1p_module_t *mod, asn1p_expr_t *expr);
 
+/**
+ * Purpose: Verify that a parameterized reference retains the entire name.
+ * Original source: fixer parameterization regression test.
+ * Version: 2026-11-28.
+ * Parameters: None.
+ * Returns: Zero on success, -1 on parse, fix, or name mismatch.
+ * Exceptions: None.
+ * Author: asn1c maintainers.
+ * History: Pins the historical name across the bounded formatter change.
+ * Example: Specializing Template with Payload produces Template_Payload.
+ */
+static int
+check_specialization_name(void) {
+    static const char schema[] =
+        "Names DEFINITIONS ::= BEGIN\n"
+        "TemplateWithALongIdentifier { T } ::= SEQUENCE { item T }\n"
+        "PayloadWithAnotherLongIdentifier ::= INTEGER\n"
+        "Specialized ::= TemplateWithALongIdentifier { PayloadWithAnotherLongIdentifier }\n"
+        "END\n";
+    static const char expected[] = "TemplateWithALongIdentifier_PayloadWithAnotherLongIdentifier";
+    asn1p_t *tree = asn1p_parse_buffer(schema, -1, "names.asn1", 1, A1P_NOFLAGS);
+    int result = -1;
+
+    if(tree && asn1f_process(tree, A1F_NOFLAGS, NULL) == 0) {
+        asn1p_module_t *mod = TQ_FIRST(&tree->modules);
+        asn1p_expr_t *expr = mod ? TQ_FIRST(&mod->members) : NULL;
+
+        /* Inspect the specialized AST before the compiler mangles its name. */
+        if(expr && expr->specializations.pspecs_count == 1) {
+            asn1p_expr_t *clone = expr->specializations.pspec[0].my_clone;
+            if(clone && clone->Identifier && strcmp(clone->Identifier, expected) == 0) result = 0;
+        }
+    }
+    if(tree) asn1p_delete(tree);
+    return result;
+}
+
 int
 main(int ac, char **av) {
 #ifdef	_WIN32
@@ -46,6 +83,11 @@ main(int ac, char **av) {
 	enum asn1f_flags fixer_flags  = A1F_NOFLAGS;
 	const char *filename;
 	size_t len;
+
+	if(check_specialization_name()) {
+		fprintf(stderr, "FAILED: generated specialization name\n");
+		return EXIT_FAILURE;
+	}
 
 	/*
 	 * Just in case when one decides that some flags better be

@@ -75,6 +75,9 @@ static asn1p_value_t *_convert_bitstring2binary(char *str, int base);
 static void _fixup_anonymous_identifier(asn1p_expr_t *expr);
 static char *_encoding_control_join(char *a, char *b);
 static char *_encoding_control_cstring(char *buf, int len);
+static int _encoding_control_directive(const char *name, char *target,
+                                       char *replacement, asn1p_expr_t **result);
+static int _bare_object_class_reference(const asn1p_expr_t *type);
 
 /* Parser state variable owning the module until ModuleDefinition reduces. */
 static asn1p_module_t *currentModule;
@@ -249,6 +252,7 @@ _asn1p_merge_collection_element_constraints(asn1p_expr_t *collection,
 %destructor { asn1p_paramlist_free($$); } <a_plist>
 %destructor { free($$); } <tv_str>
 %destructor { free($$.buf); } <tv_opaque>
+%destructor { free($$.name); } ReferenceRoot
 
 /*
  * Token types returned by scanner.
@@ -304,6 +308,7 @@ _asn1p_merge_collection_element_constraints(asn1p_expr_t *collection,
 %token			TOK_EMBEDDED
 %token			TOK_ENCODED
 %token			TOK_ENCODING_CONTROL
+%token	<tv_str>		TOK_ENCODING_AS
 %token			TOK_END
 %token			TOK_ENUMERATED
 %token			TOK_EXPLICIT
@@ -422,7 +427,6 @@ _asn1p_merge_collection_element_constraints(asn1p_expr_t *collection,
 %type	<a_refcomp>		PrimitiveFieldReference
 %type	<a_expr>		FieldSpec
 %type	<a_ref>			FieldName
-%type	<a_ref>			DefinedObjectClass
 %type	<a_expr>		ClassField
 %type	<a_expr>		ObjectClass
 %type	<a_expr>		DataTypeReference	/* Type1 ::= Type2 */
@@ -432,7 +436,7 @@ _asn1p_merge_collection_element_constraints(asn1p_expr_t *collection,
 %type	<a_expr>		ValueAssignment		/* val INTEGER ::= 1*/
 %type	<a_value>		Value
 %type	<a_value>		SimpleValue
-%type	<a_value>		DefinedValue
+%type	<a_value>		DefinedValue NonNullSimpleValue
 %type	<a_value>		SignedNumber
 %type	<a_value>		RealValue
 %type	<a_value>		BitStringValue
@@ -459,6 +463,7 @@ _asn1p_merge_collection_element_constraints(asn1p_expr_t *collection,
 %type	<a_plist>		ParameterArgumentList
 %type	<a_expr>		ActualParameter
 %type	<a_expr>		ActualParameterList
+%type	<a_refcomp>	ReferenceRoot
 %type	<a_aid>			AssignedIdentifier	/* OID/DefinedValue */
 %type	<a_oid>			ObjectIdentifier	/* OID */
 %type	<a_oid>			optObjectIdentifier	/* Optional OID */
@@ -911,100 +916,18 @@ EncodingInstruction:
 		
 		free($5);
 	}
-	/*
-	 * Standard X.693 §21 form: BASE64 TypeName
-	 * (in the ENCODING-CONTROL XER section, all identifiers return
-	 * TOK_typereference from the encoding_control lexer state)
-	 */
-	| TOK_typereference TOK_typereference
-	{
-		$$ = NULL;
-		if(strcmp($1, "BASE64") == 0) {
-			/* BASE64 TypeName */
-			$$ = NEW_EXPR();
-			checkmem($$);
-			$$->Identifier = $2;
-			$$->meta_type = AMT_TYPE;
-			$$->expr_type = ASN_BASIC_OCTET_STRING;
-			$$->_mark = TM_ENCODING_INSTRUCTION;
-			$$->encoding_control.encoding_type = EC_XER_BASE64;
-			$$->encoding_control.encoding_reference = strdup("XER");
-			free($1);
-		} else if(strcmp($1, "DECIMAL") == 0) {
-			$$ = NEW_EXPR();
-			checkmem($$);
-			$$->Identifier = $2;
-			$$->meta_type = AMT_TYPE;
-			$$->expr_type = ASN_BASIC_REAL;
-			$$->_mark = TM_ENCODING_INSTRUCTION;
-			$$->encoding_control.encoding_type = EC_XER_DECIMAL;
-			$$->encoding_control.encoding_reference = strdup("XER");
-			free($1);
-		} else if(strcmp($1, "TEXT") == 0) {
-			$$ = NEW_EXPR();
-			checkmem($$);
-			$$->Identifier = $2;
-			$$->meta_type = AMT_TYPE;
-			$$->expr_type = A1TC_REFERENCE;
-			$$->_mark = TM_ENCODING_INSTRUCTION;
-			$$->encoding_control.encoding_type = EC_XER_TEXT;
-			$$->encoding_control.encoding_reference = strdup("XER");
-			free($1);
-		} else if(strcmp($1, "GLOBAL-DEFAULTS") == 0
-		       && strcmp($2, "MODIFIED-ENCODINGS") == 0) {
-			$$ = NEW_EXPR();
-			checkmem($$);
-			$$->Identifier = strdup("__GLOBAL_DEFAULTS_MODIFIED_ENCODINGS__");
-			checkmem($$->Identifier);
-			$$->meta_type = AMT_TYPE;
-			$$->expr_type = A1TC_REFERENCE;
-			$$->_mark = TM_ENCODING_INSTRUCTION;
-			$$->encoding_control.encoding_type =
-				EC_XER_GLOBAL_DEFAULTS_MODIFIED_ENCODINGS;
-			$$->encoding_control.encoding_reference = strdup("XER");
-			free($1);
-			free($2);
-		} else {
-			fprintf(stderr,
-				"WARNING: Unknown ENCODING-CONTROL directive '%s %s' at %s:%d\n",
-				$1, $2, ASN_FILENAME, yylineno);
-			free($1);
-			free($2);
-		}
-	}
 	| TOK_typereference EncodingControlTarget EncodingControlOptAs
 	{
-		$$ = NULL;
-		if(strcmp($1, "BASE64") == 0
-		|| strcmp($1, "DECIMAL") == 0
-		|| strcmp($1, "TEXT") == 0
-		|| strcmp($1, "NAME") == 0) {
-			$$ = NEW_EXPR();
-			checkmem($$);
-			$$->Identifier = strdup($2);
-			checkmem($$->Identifier);
-			$$->meta_type = AMT_TYPE;
-			$$->expr_type = A1TC_REFERENCE;
-			$$->_mark = TM_ENCODING_INSTRUCTION;
-			$$->encoding_control.target_path = $2;
-			if($3) $$->encoding_control.replacement = $3;
-			if(strcmp($1, "BASE64") == 0) {
-				$$->encoding_control.encoding_type = EC_XER_BASE64;
-			} else if(strcmp($1, "DECIMAL") == 0) {
-				$$->encoding_control.encoding_type = EC_XER_DECIMAL;
-			} else if(strcmp($1, "TEXT") == 0) {
-				$$->encoding_control.encoding_type = EC_XER_TEXT;
-			} else {
-				$$->encoding_control.encoding_type = EC_JER_NAME;
-			}
-			free($1);
-		} else {
-			fprintf(stderr,
-				"WARNING: Unknown ENCODING-CONTROL directive '%s %s' at %s:%d\n",
-				$1, $2, ASN_FILENAME, yylineno);
-			free($1);
+		/* A bare target and a dotted target share their first token. */
+		int status = _encoding_control_directive($1, $2, $3, &$$);
+		free($1);
+		if(!$$) {
 			free($2);
 			free($3);
+		}
+		if(status < 0) {
+			yyerror(param, "Memory failure");
+			YYABORT;
 		}
 	}
 	| error
@@ -1027,40 +950,22 @@ EncodingControlTarget:
 
 EncodingControlTargetAtom:
 	TOK_typereference { $$ = $1; }
+	| TOK_ENCODING_AS { $$ = $1; }
 	| TOK_identifier { $$ = $1; }
 	| TOK_capitalreference { $$ = $1; }
 	;
 
 EncodingControlOptAs:
 	{ $$ = NULL; }
-	| TOK_identifier EncodingControlAsValue {
-		if(strcmp($1, "AS") == 0) {
-			$$ = $2;
-		} else {
-			fprintf(stderr,
-				"WARNING: Unknown ENCODING-CONTROL token '%s' at %s:%d\n",
-				$1, ASN_FILENAME, yylineno);
-			free($2);
-			$$ = NULL;
-		}
+	| TOK_ENCODING_AS EncodingControlAsValue {
 		free($1);
-	}
-	| TOK_typereference EncodingControlAsValue {
-		if(strcmp($1, "AS") == 0) {
-			$$ = $2;
-		} else {
-			fprintf(stderr,
-				"WARNING: Unknown ENCODING-CONTROL token '%s' at %s:%d\n",
-				$1, ASN_FILENAME, yylineno);
-			free($2);
-			$$ = NULL;
-		}
-		free($1);
+		$$ = $2;
 	}
 	;
 
 EncodingControlAsValue:
 	TOK_typereference { $$ = $1; }
+	| TOK_ENCODING_AS { $$ = $1; }
 	| TOK_identifier { $$ = $1; }
 	| TOK_capitalreference { $$ = $1; }
 	| TOK_cstring { $$ = _encoding_control_cstring($1.buf, $1.len); checkmem($$); }
@@ -1400,11 +1305,28 @@ ActualParameterList:
 	;
 
 ActualParameter:
-	UntaggedType    /* act. Type */
-	| SimpleValue {
+	UntaggedType {
+		$$ = $1;
+		if($1->expr_type == ASN_BASIC_NULL
+		&& $1->meta_type == AMT_TYPE && !$1->constraints) {
+			/* Preserve the old value interpretation of bare NULL parameters. */
+			$$->Identifier = strdup("?");
+			$$->value = asn1p_value_fromint(0);
+			if(!$$->Identifier || !$$->value) {
+				asn1p_expr_free($$);
+				yyerror(param, "Memory failure");
+				YYABORT;
+			}
+			$$->expr_type = A1TC_REFERENCE;
+			$$->meta_type = AMT_VALUE;
+			$$->value->type = ATV_NULL;
+		}
+	}
+	| NonNullSimpleValue {
 		$$ = NEW_EXPR();
 		checkmem($$);
 		$$->Identifier = strdup("?");
+		checkmem($$->Identifier);
 		$$->expr_type = A1TC_REFERENCE;
 		$$->meta_type = AMT_VALUE;
 		$$->value = $1;
@@ -1577,12 +1499,21 @@ ClassField:
 	/* FixedTypeValueFieldSpec ::= valuefieldreference Type UNIQUE ? ValueOptionalitySpec ? */
 	| TOK_valuefieldreference Type optUNIQUE optMarker {
 		$$ = NEW_EXPR();
+		checkmem($$);
 		$$->Identifier = $1;
 		$$->meta_type = AMT_OBJECTFIELD;
 		$$->expr_type = A1TC_CLASSFIELD_FTVFS;	/* FixedTypeValueFieldSpec */
 		$$->unique = $3;
 		$$->marker = $4;
-		asn1p_expr_add($$, $2);
+		if(!$3 && _bare_object_class_reference($2)) {
+			/* Preserve the old shift choice for a bare object-class name. */
+			$$->expr_type = A1TC_CLASSFIELD_OFS;
+			$$->reference = $2->reference;
+			$2->reference = NULL;
+			asn1p_expr_free($2);
+		} else {
+			asn1p_expr_add($$, $2);
+		}
 	}
 
 	/* VariableTypeValueFieldSpec ::= valuefieldreference FieldName ValueOptionalitySpec ? */
@@ -1592,17 +1523,6 @@ ClassField:
 		$$->meta_type = AMT_OBJECTFIELD;
 		$$->expr_type = A1TC_CLASSFIELD_VTVFS;
 		$$->reference = $2;
-		$$->marker = $3;
-	}
-
-	/*  ObjectFieldSpec ::= objectfieldreference DefinedObjectClass ObjectOptionalitySpec ? */
-	| TOK_valuefieldreference DefinedObjectClass optMarker {
-		$$ = NEW_EXPR();
-		checkmem($$);
-		$$->Identifier = $1;
-		$$->reference = $2;
-		$$->meta_type = AMT_OBJECTFIELD;
-		$$->expr_type = A1TC_CLASSFIELD_OFS;
 		$$->marker = $3;
 	}
 
@@ -1623,20 +1543,18 @@ ClassField:
 		$$->Identifier = $1;
 		$$->meta_type = AMT_OBJECTFIELD;
 		$$->expr_type = A1TC_CLASSFIELD_FTVSFS;
-		asn1p_expr_add($$, $2);
+		if(_bare_object_class_reference($2)) {
+			/* Preserve the old shift choice for a bare object-class name. */
+			$$->expr_type = A1TC_CLASSFIELD_OSFS;
+			$$->reference = $2->reference;
+			$2->reference = NULL;
+			asn1p_expr_free($2);
+		} else {
+			asn1p_expr_add($$, $2);
+		}
 		$$->marker = $3;
 	}
 
-	/*  ObjectSetFieldSpec ::= objectsetfieldreference DefinedObjectClass ObjectOptionalitySpec ? */
-	| TOK_typefieldreference DefinedObjectClass optMarker {
-		$$ = NEW_EXPR();
-		checkmem($$);
-		$$->Identifier = $1;
-		$$->reference = $2;
-		$$->meta_type = AMT_OBJECTFIELD;
-		$$->expr_type = A1TC_CLASSFIELD_OSFS;
-		$$->marker = $3;
-	}
 
 	/* IDENTIFIED BY &field construct */
 	| TOK_IDENTIFIED TOK_BY PrimitiveFieldReference {
@@ -1915,61 +1833,55 @@ ConcreteTypeDeclaration:
  * === EXAMPLE ===
  * === EOF ===
  */
-ComplexTypeReference:
+ReferenceRoot:
 	TOK_typereference {
-		int ret;
-		$$ = asn1p_ref_new(yylineno, currentModule);
-		checkmem($$);
-		ret = asn1p_ref_add_component($$, $1, RLT_UNKNOWN);
-		checkmem(ret == 0);
-		free($1);
+		$$.name = $1;
+		$$.lex_type = RLT_UNKNOWN;
 	}
 	| TOK_capitalreference {
-		int ret;
-		$$ = asn1p_ref_new(yylineno, currentModule);
-		checkmem($$);
-		ret = asn1p_ref_add_component($$, $1, RLT_CAPITALS);
-		free($1);
-		checkmem(ret == 0);
+		$$.name = $1;
+		$$.lex_type = RLT_CAPITALS;
 	}
-	| TOK_typereference '.' TypeRefName {
+	;
+
+ComplexTypeReference:
+	ReferenceRoot {
 		int ret;
 		$$ = asn1p_ref_new(yylineno, currentModule);
 		checkmem($$);
-		ret = asn1p_ref_add_component($$, $1, RLT_UNKNOWN);
+		ret = asn1p_ref_add_component($$, $1.name, $1.lex_type);
+		checkmem(ret == 0);
+		free($1.name);
+	}
+	| ReferenceRoot '.' TypeRefName {
+		int ret;
+		$$ = asn1p_ref_new(yylineno, currentModule);
+		checkmem($$);
+		ret = asn1p_ref_add_component($$, $1.name, RLT_UNKNOWN);
 		checkmem(ret == 0);
 		ret = asn1p_ref_add_component($$, $3, RLT_UNKNOWN);
 		checkmem(ret == 0);
-		free($1);
+		free($1.name);
 		free($3);
 	}
-	| TOK_capitalreference '.' TypeRefName {
+	| ReferenceRoot '.' ComplexTypeReferenceAmpList {
 		int ret;
-		$$ = asn1p_ref_new(yylineno, currentModule);
-		checkmem($$);
-		ret = asn1p_ref_add_component($$, $1, RLT_UNKNOWN);
-		checkmem(ret == 0);
-		ret = asn1p_ref_add_component($$, $3, RLT_UNKNOWN);
-		checkmem(ret == 0);
-		free($1);
-		free($3);
-	}
-	| TOK_capitalreference '.' ComplexTypeReferenceAmpList {
-		int ret;
+		if($1.lex_type != RLT_CAPITALS) {
+			free($1.name);
+			asn1p_ref_free($3);
+			yyerror(param, "Expected an uppercase object class before the field reference");
+			YYABORT;
+		}
 		$$ = $3;
-		ret = asn1p_ref_add_component($$, $1, RLT_CAPITALS);
-		free($1);
+		ret = asn1p_ref_add_component($$, $1.name, RLT_CAPITALS);
+		free($1.name);
 		checkmem(ret == 0);
-		/*
-		 * Move the last element infront.
-		 */
+		/* Move the class name in front of its field components. */
 		{
 			struct asn1p_ref_component_s tmp_comp;
 			tmp_comp = $$->components[$$->comp_count-1];
-			memmove(&$$->components[1],
-				&$$->components[0],
-				sizeof($$->components[0])
-				* ($$->comp_count - 1));
+			memmove(&$$->components[1], &$$->components[0],
+				sizeof($$->components[0]) * ($$->comp_count - 1));
 			$$->components[0] = tmp_comp;
 		}
 	}
@@ -2028,24 +1940,6 @@ FieldName:
 	}
 	;
 
-DefinedObjectClass:
-	TOK_capitalreference {
-		$$ = asn1p_ref_new(yylineno, currentModule);
-		asn1p_ref_add_component($$, $1, RLT_CAPITALS);
-		free($1);
-	}
-/*
-	| TypeRefName '.' TOK_capitalreference {
-		$$ = asn1p_ref_new(yylineno, currentModule);
-		asn1p_ref_add_component($$, $1, RLT_AmpUppercase);
-		asn1p_ref_add_component($$, $3, RLT_CAPITALS);
-		free($1);
-		free($3);
-	}
-*/
-	;
-
-
 /*
  * === EXAMPLE ===
  * value INTEGER ::= 1
@@ -2077,7 +1971,11 @@ SimpleValue:
 		checkmem($$);
 		$$->type = ATV_NULL;
 	}
-	| TOK_FALSE {
+	| NonNullSimpleValue { $$ = $1; }
+	;
+
+NonNullSimpleValue:
+	TOK_FALSE {
 		$$ = asn1p_value_fromint(0);
 		checkmem($$);
 		$$->type = ATV_FALSE;
@@ -2095,18 +1993,18 @@ SimpleValue:
 
 DefinedValue:
 	IdentifierAsValue
-	| TypeRefName '.' Identifier {
+	| ReferenceRoot '.' Identifier {
 		asn1p_ref_t *ref;
 		int ret;
 		ref = asn1p_ref_new(yylineno, currentModule);
 		checkmem(ref);
-		ret = asn1p_ref_add_component(ref, $1, RLT_UNKNOWN);
+		ret = asn1p_ref_add_component(ref, $1.name, RLT_UNKNOWN);
 		checkmem(ret == 0);
 		ret = asn1p_ref_add_component(ref, $3, RLT_lowercase);
 		checkmem(ret == 0);
 		$$ = asn1p_value_fromref(ref, 0);
 		checkmem($$);
-		free($1);
+		free($1.name);
 		free($3);
 	}
 	;
@@ -3196,6 +3094,94 @@ _encoding_control_cstring(char *buf, int len) {
 	}
 	free(buf);
 	return r;
+}
+
+/**
+ * Purpose: Construct an encoding-control node from a directive and target.
+ * Original source: asn1c's XER and JER encoding-control grammar.
+ * Version: 2026-11-28.
+ * Parameters: name is borrowed; target and replacement are transferred on
+ * success when a node is produced. result receives that node or NULL.
+ * Returns: Zero for success or an unknown directive, -1 on allocation failure.
+ * Exceptions: None. An unknown directive emits a warning.
+ * Author: asn1c maintainers.
+ * History: Combines the previously overlapping bare and dotted alternatives.
+ * Example: BASE64 Blob retains the historical OCTET STRING directive node.
+ */
+static int
+_encoding_control_directive(const char *name, char *target, char *replacement,
+                            asn1p_expr_t **result) {
+	struct asn1p_encoding_control_s encoding = {0};
+	asn1p_expr_type_e type = A1TC_REFERENCE;
+	asn1p_expr_t *node;
+	const char *identifier = target;
+	int bare_type;
+
+	/* A bare type uses the original XER instruction representation. */
+	*result = NULL;
+	if(!name || !target) return -1;
+	bare_type = !replacement && target[0] >= 'A' && target[0] <= 'Z'
+		&& strchr(target, '.') == NULL;
+	if(strcmp(name, "BASE64") == 0) {
+		encoding.encoding_type = EC_XER_BASE64;
+		if(bare_type) type = ASN_BASIC_OCTET_STRING;
+	} else if(strcmp(name, "DECIMAL") == 0) {
+		encoding.encoding_type = EC_XER_DECIMAL;
+		if(bare_type) type = ASN_BASIC_REAL;
+	} else if(strcmp(name, "TEXT") == 0) {
+		encoding.encoding_type = EC_XER_TEXT;
+	} else if(bare_type && strcmp(name, "GLOBAL-DEFAULTS") == 0
+	       && strcmp(target, "MODIFIED-ENCODINGS") == 0) {
+		encoding.encoding_type = EC_XER_GLOBAL_DEFAULTS_MODIFIED_ENCODINGS;
+		identifier = "__GLOBAL_DEFAULTS_MODIFIED_ENCODINGS__";
+	} else if(!bare_type && strcmp(name, "NAME") == 0) {
+		encoding.encoding_type = EC_JER_NAME;
+	} else {
+		fprintf(stderr, "WARNING: Unknown ENCODING-CONTROL directive '%s %s' at %s:%d\n",
+			name, target, ASN_FILENAME ? ASN_FILENAME : "(null)", yylineno);
+		return 0;
+	}
+
+	/* Do not transfer either argument until all allocations succeed. */
+	node = NEW_EXPR();
+	if(!node) return -1;
+	node->Identifier = strdup(identifier);
+	if(bare_type) node->encoding_control.encoding_reference = strdup("XER");
+	if(!node->Identifier || (bare_type && !node->encoding_control.encoding_reference)) {
+		asn1p_expr_free(node);
+		return -1;
+	}
+	node->meta_type = AMT_TYPE;
+	node->expr_type = type;
+	node->_mark = TM_ENCODING_INSTRUCTION;
+	if(bare_type) free(target);
+	else encoding.target_path = target;
+	encoding.encoding_reference = node->encoding_control.encoding_reference;
+	encoding.replacement = replacement;
+	node->encoding_control = encoding;
+	*result = node;
+	return 0;
+}
+
+/**
+ * Purpose: Preserve the historical class-field interpretation of a bare
+ * uppercase governor after parsing it through the shared Type production.
+ * Original source: asn1c's former DefinedObjectClass production.
+ * Version: 2026-11-28.
+ * Parameters: type is the parser-owned field governor.
+ * Returns: Nonzero for a simple class reference; zero for a type governor.
+ * Exceptions: None.
+ * Author: asn1c maintainers.
+ * History: Removes a shift/reduce conflict without dropping type metadata.
+ * Example: CLASS { &object OBJECTS } treats OBJECTS as a class reference.
+ */
+static int
+_bare_object_class_reference(const asn1p_expr_t *type) {
+	return type->expr_type == A1TC_REFERENCE && type->meta_type == AMT_TYPEREF
+		&& type->reference && type->reference->comp_count == 1
+		&& type->reference->components[0].lex_type == RLT_CAPITALS
+		&& !type->constraints && !type->rhs_pspecs && type->tag.tag_class == TC_NOCLASS
+		&& type->encoding_control.encoding_type == EC_NONE;
 }
 
 int

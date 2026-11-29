@@ -1,4 +1,10 @@
 Changes since v1.5.3:
+	* Resolve Bison conflicts in encoding controls, class fields, and actual
+	  parameters. Recognize AS explicitly in encoding controls, distinguish
+	  qualified type and value references, and retain bare NULL as a value
+	  parameter and bare uppercase class governors as object-class references.
+	* Build parameterized specialization names with bounded formatting and
+	  reject overflow or truncation before publishing a generated name.
 	* Add structured diagnostics to the parser and fixer (PR #625 by Javier /
 	  @mr-j0nes). Keep the fixer CLI on its legacy logger for late lookup output,
 	  scope keyed callbacks to one fixer call, and route constraint tag fetches

@@ -324,6 +324,10 @@ WSP	[\t\r\v\f\n ]
 	
 	OCTET		return TOK_OCTET;
 	STRING		return TOK_STRING;
+	AS		{
+			asn1p_lval.tv_str = strdup(yytext);
+			return TOK_ENCODING_AS;
+	}
 
 	\"[^\"]*	{
 			asn1p_string_column = asn1p_column;
