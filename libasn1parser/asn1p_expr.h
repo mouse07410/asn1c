@@ -263,10 +263,21 @@ typedef struct asn1p_expr_s {
 	struct asn1p_module_s *module;	/* Defined in module */
 
 	/*
-	 * Line number where this structure is defined in the original
-	 * grammar source.
+	 * Line of the scanner's most recently returned token when this
+	 * structure is created. Like _column, this is recorded at reduction
+	 * time and can reflect lookahead; multiline tokens use their start line.
 	 */
 	int _lineno;
+
+	/*
+	 * 1-based column of the scanner's most recently returned token when
+	 * this structure is created, or 0 when the location is unknown (nodes
+	 * synthesized by the fixer or compiler). Tabs count as one column and
+	 * only '\n' resets it. Locations are recorded at reduction time; a
+	 * reduction after reading lookahead can therefore refer to that token.
+	 * Multiline tokens use their opening line and column.
+	 */
+	int _column;
 
 	/*
 	 * Marks are used for various purposes.
@@ -304,6 +315,8 @@ typedef struct asn1p_expr_s {
  * Constructor and destructor.
  */
 asn1p_expr_t *asn1p_expr_new(int _lineno, struct asn1p_module_s *);
+asn1p_expr_t *asn1p_expr_new_at(int _lineno, int _column,
+	struct asn1p_module_s *);
 asn1p_expr_t *asn1p_expr_clone(asn1p_expr_t *, int skip_extensions);
 asn1p_expr_t *asn1p_expr_clone_with_resolver(asn1p_expr_t *,
 	asn1p_expr_t *(*resolver)(asn1p_expr_t *to_resolve, void *resolver_arg),

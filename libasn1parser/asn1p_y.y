@@ -53,6 +53,9 @@ void asn1p_lexer_hack_push_encoding_control(void);
 void asn1p_parser_discard_partial_module(void);
 #define	yylineno	asn1p_lineno
 extern int asn1p_lineno;
+extern int asn1p_column;
+extern int asn1p_token_lineno;
+int asn1p_lexer_at_eof(void);
 const char *asn1p_parse_debug_filename;
 #define ASN_FILENAME asn1p_parse_debug_filename
 
@@ -142,7 +145,7 @@ _asn1p_merge_collection_element_constraints(asn1p_expr_t *collection,
 	return 0;
 }
 
-#define	NEW_EXPR()	(asn1p_expr_new(yylineno, currentModule))
+#define	NEW_EXPR()	(asn1p_expr_new_at(asn1p_token_lineno, asn1p_column, currentModule))
 
 #define	checkmem(ptr)	do {						\
 		if(!(ptr))						\
@@ -3197,16 +3200,18 @@ _encoding_control_cstring(char *buf, int len) {
 
 int
 yyerror(void **param, const char *msg) {
-	(void)param;
 	extern char *asn1p_text;
+	const char *token = asn1p_lexer_at_eof() ? "" : asn1p_text;
+	(void)param;
+
 	if(asn1p_diag_cb) {
 		int saved_errno = errno;
 		asn1c_diag_t diag;
 		diag.severity = ASN1C_DIAG_ERROR;
 		diag.file = ASN_FILENAME;
-		diag.line = yylineno;
-		diag.column = 0;
-		diag.token = asn1p_text;
+		diag.line = asn1p_token_lineno;
+		diag.column = asn1p_column;
+		diag.token = token;
 		diag.message = msg;
 		asn1p_diag_cb(asn1p_diag_key, &diag);
 		errno = saved_errno;
@@ -3214,8 +3219,8 @@ yyerror(void **param, const char *msg) {
 	}
 	fprintf(stderr,
 		"ASN.1 grammar parse error "
-		"near %s:%d (token \"%s\"): %s\n",
-		ASN_FILENAME ? ASN_FILENAME : "(null)", yylineno,
-		asn1p_text ? asn1p_text : "", msg);
+		"near %s:%d:%d (token \"%s\"): %s\n",
+		ASN_FILENAME ? ASN_FILENAME : "(null)", asn1p_token_lineno,
+		asn1p_column, token ? token : "", msg);
 	return -1;
 }

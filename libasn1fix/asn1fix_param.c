@@ -72,6 +72,7 @@ asn1f_parameterization_fork(arg_t *arg, asn1p_expr_t *expr, asn1p_expr_t *rhs_ps
 		free(exc->Identifier);
 		exc->Identifier = rarg.resolved_name;
 		exc->_lineno = 0;
+		exc->_column = 0;
 	}
 	rarg.resolved_name = NULL;
 	if(resolve_containing_exprs(exc, &rarg)) {

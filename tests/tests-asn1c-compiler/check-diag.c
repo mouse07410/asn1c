@@ -8,9 +8,8 @@
  * is not a complete capture of parser output: the grammar actions and the
  * lexer still print their warnings directly to stderr, and those never reach
  * the callback.  A record carries the location the core actually knows: the
- * parser fills file, line, column and token; the fixer fills file and line of
- * the failing expression, and token is NULL outside the parser.  The column is
- * 0 until the lexer tracks it.
+ * parser fills file, line, column and token. The fixer fills the expression's
+ * available coordinates and leaves the token NULL.
  *
  * The structured channel is callback-scoped: it must never outlive the
  * asn1f_process_diag() call that installed it, while the legacy channel may
@@ -141,6 +140,7 @@ static const char unknown_type_schema[] =
 /* A schema the fixer only warns about: one module name, two OIDs. */
 static const char warning_schema[] =
     "M { iso(1) 1 } DEFINITIONS ::= BEGIN\n"
+    "T ::= INTEGER\n"
     "END\n"
     "M { iso(1) 2 } DEFINITIONS ::= BEGIN\n"
     "END\n";
@@ -208,14 +208,9 @@ check_parser_diag(void) {
                 cap.rec[i].file ? cap.rec[i].file : "(null)");
         return 1;
     }
-    if(cap.rec[i].line <= 0) {
-        fprintf(stderr, "FAIL: parser record has no line (%d)\n",
-                cap.rec[i].line);
-        return 1;
-    }
-    if(cap.rec[i].column != 0) {
-        fprintf(stderr, "FAIL: parser record column is %d, want 0\n",
-                cap.rec[i].column);
+    if(cap.rec[i].line != 2 || cap.rec[i].column != 6) {
+        fprintf(stderr, "FAIL: parser record is at %d:%d, want 2:6\n",
+                cap.rec[i].line, cap.rec[i].column);
         return 1;
     }
     if(cap.rec[i].token == NULL
@@ -241,7 +236,7 @@ check_parser_diag(void) {
 static int
 check_parser_legacy(void) {
     static const char expected[] =
-        "ASN.1 grammar parse error near bad-schema.asn1:2 "
+        "ASN.1 grammar parse error near bad-schema.asn1:2:6 "
         "(token \"garbage\"): syntax error\n";
     char text[STDERR_MAX];
     asn1p_t *asn;
@@ -365,8 +360,8 @@ check_fixer_diag(void) {
         asn1p_delete(asn);
         return 1;
     }
-    if(cap.rec[i].column != 0) {
-        fprintf(stderr, "FAIL: fixer record column is %d, want 0\n",
+    if(cap.rec[i].column <= 0) {
+        fprintf(stderr, "FAIL: fixer record has no column (%d)\n",
                 cap.rec[i].column);
         asn1p_delete(asn);
         return 1;
@@ -573,6 +568,8 @@ static int
 check_fixer_warning(void) {
     capture_t cap;
     asn1p_t *asn;
+    asn1p_module_t *second;
+    char *second_file;
     int ret;
     int i;
 
@@ -581,6 +578,16 @@ check_fixer_warning(void) {
         fprintf(stderr, "FAIL: cannot parse the warning schema\n");
         return 1;
     }
+    /* Give the duplicate module a distinct source to detect stale locations. */
+    second = TQ_NEXT(TQ_FIRST(&asn->modules), mod_next);
+    second_file = strdup("second.asn1");
+    if(second == NULL || second_file == NULL) {
+        free(second_file);
+        asn1p_delete(asn);
+        return 1;
+    }
+    free(second->source_file_name);
+    second->source_file_name = second_file;
     memset(&cap, 0, sizeof(cap));
     ret = asn1f_process_diag(asn, A1F_NOFLAGS, capture_cb, &cap);
     if(ret != 1) {
@@ -597,6 +604,12 @@ check_fixer_warning(void) {
     if(strstr(cap.rec[i].message, "defined more than once") == NULL) {
         fprintf(stderr, "FAIL: unexpected warning text: %s\n",
                 cap.rec[i].message);
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(cap.rec[i].file == NULL || strcmp(cap.rec[i].file, "second.asn1") != 0
+       || cap.rec[i].line != 0 || cap.rec[i].column != 0) {
+        fprintf(stderr, "FAIL: warning inherited a previous expression's location\n");
         asn1p_delete(asn);
         return 1;
     }

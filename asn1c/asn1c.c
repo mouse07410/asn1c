@@ -1382,7 +1382,7 @@ fixer_error_logger(int _severity, const char *fmt, ...) {
 
 /*
  * Same line the parser prints without a callback: the record carries the
- * file, line and offending token, so the CLI re-creates the historical text.
+ * file, line, column and offending token for the CLI formatter.
  */
 static void
 parser_diag_sink(void *key, const asn1c_diag_t *diag) {
@@ -1390,8 +1390,8 @@ parser_diag_sink(void *key, const asn1c_diag_t *diag) {
     if(diag->severity != ASN1C_DIAG_ERROR) return;
     fprintf(stderr,
             "ASN.1 grammar parse error "
-            "near %s:%d (token \"%s\"): %s\n",
-            diag->file ? diag->file : "(null)", diag->line,
+            "near %s:%d:%d (token \"%s\"): %s\n",
+            diag->file ? diag->file : "(null)", diag->line, diag->column,
             diag->token ? diag->token : "",
             diag->message ? diag->message : "");
 }

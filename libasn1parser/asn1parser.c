@@ -15,6 +15,7 @@ void asn1p_parser_discard_partial_module(void);
 
 void *asn1p__scan_bytes(const char *, int len);
 void *asn1p_restart(FILE *);
+void asn1p_lexer_reset_position(void);
 
 extern int asn1p_lineno;
 
@@ -96,6 +97,7 @@ asn1p_parse_buffer_diag(const char *buffer, int size, const char *debug_filename
 	}
 
 	asn1p_lineno = initial_lineno;
+	asn1p_lexer_reset_position();
 
 	ap = (void *)&a;
 	asn1p_parse_debug_filename = debug_filename;
@@ -199,6 +201,7 @@ asn1p_parse_file_diag(const char *filename, enum asn1p_flags flags, asn1c_diag_c
 #endif	/* _WIN32 */
 
 	asn1p_lineno = 1;
+	asn1p_lexer_reset_position();
 
 	asn1p_restart(fp);
 

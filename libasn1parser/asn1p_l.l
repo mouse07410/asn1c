@@ -3,6 +3,7 @@
 #include <string.h>
 #include <errno.h>
 #include <assert.h>
+#include <limits.h>
 
 #include "asn1parser.h"
 #include "asn1p_y.h"
@@ -13,6 +14,8 @@
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
 
 int asn1p_lex(void);
+int asn1p_lexer_at_eof(void);
+void asn1p_lexer_reset_position(void);			/* Used in asn1parser.c */
 void asn1p_lexer_hack_push_opaque_state(void);		/* Used in .y */
 void asn1p_lexer_hack_enable_with_syntax(void);		/* Used in .y */
 void asn1p_lexer_hack_push_encoding_control(void);	/* Used in .y */
@@ -51,6 +54,76 @@ static double          _lex_atod(const char *ptr);
 	(!asn1p_lexer_constructs_year			\
 	|| (fyr && fyr <= asn1p_lexer_constructs_year)	\
 	|| (lyr && lyr  > asn1p_lexer_constructs_year))
+
+/*
+ * Track token start locations separately from Flex's runtime line counter.
+ * The independent cursor lets multiline returned tokens retain their start
+ * location while scanner diagnostics can continue using Flex's yylineno.
+ * Tabs count as one character; only '\n' resets the column. Columns and
+ * lines saturate at INT_MAX instead of overflowing signed arithmetic.
+ *
+ * Flex repeats YY_USER_ACTION for REJECT and unput-based rescans. Each such
+ * action explicitly rewinds the cursor, so tracking does not depend on Flex
+ * buffer addresses or match lengths.
+ */
+/* yycolumn is a state variable holding the next source column. */
+static int yycolumn = 1;
+/* yyline is a state variable holding the next source line. */
+static int yyline = 1;
+/* asn1p_first_match is a state variable for leading-BOM recognition. */
+static int asn1p_first_match = 1;
+/* asn1p_match_at_input_start is a state variable for the current match. */
+static int asn1p_match_at_input_start;
+/* asn1p_column is a state variable for the current token's start column. */
+int asn1p_column = 1;
+/* asn1p_token_lineno is a state variable for the current token's start line. */
+int asn1p_token_lineno = 1;
+/* asn1p_at_eof is a state variable consumed by parser diagnostics. */
+static int asn1p_at_eof;
+
+/* Quoted-string start location state variables span scanner matches. */
+static int asn1p_string_column = 1;
+static int asn1p_string_lineno = 1;
+
+/**
+ * Purpose: Record token start coordinates and advance the scanner cursor.
+ * Original source: asn1c parser scanner.
+ * Version: 2026-11-28, PR #624.
+ * Parameters:
+ *   text - Matched scanner text whose source coordinates should be counted.
+ *   length - Number of bytes in text.
+ * Returns: Nothing.
+ * Exceptions: None.
+ * Author: asn1c maintainers.
+ * History: Centralizes per-match tracking so Flex rules call one helper.
+ * Example: Called by YY_USER_ACTION before every scanner rule action.
+ */
+static void
+asn1p_lexer_track_match(const char *text, int length) {
+	int col;
+
+	asn1p_column = yycolumn;
+	asn1p_token_lineno = yyline;
+	asn1p_at_eof = 0;
+	asn1p_match_at_input_start = asn1p_first_match;
+	asn1p_first_match = 0;
+	for(col = 0; col < length; col++) {
+		if(text[col] == '\n') {
+			yycolumn = 1;
+			if(yyline < INT_MAX) yyline++;
+		} else if(yycolumn < INT_MAX) {
+			yycolumn++;
+		}
+	}
+}
+
+#define YY_USER_ACTION asn1p_lexer_track_match(yytext, yyleng);
+
+/* Rewind the source cursor to the start of text Flex is about to re-scan. */
+#define ASN1P_COLUMN_REWIND() do {                                           \
+        yycolumn = asn1p_column;                                             \
+        yyline = asn1p_token_lineno;                                         \
+    } while(0)
 
 /*
  * Append quoted string.
@@ -100,7 +173,13 @@ WSP	[\t\r\v\f\n ]
 
 %%
 
-<INITIAL>"\xef\xbb\xbf"		return UTF8_BOM;
+<INITIAL>"\xef\xbb\xbf"	{
+			/* Only a byte-order mark at byte zero has zero width. */
+			if(asn1p_match_at_input_start) {
+				yycolumn = asn1p_column;
+			}
+			return UTF8_BOM;
+		}
 
 -{3,}/[\r\n]	/* Immediately terminated long comment */
 -{3,}/[^-\r\n]	yy_push_state(idash_comment);	/* Incorrect, but acceptable */
@@ -181,6 +260,8 @@ WSP	[\t\r\v\f\n ]
 	}
 
 \"[^\"]*		{
+			asn1p_string_column = asn1p_column;
+			asn1p_string_lineno = asn1p_token_lineno;
 			asn1p_lval.tv_opaque.buf = 0;
 			asn1p_lval.tv_opaque.len = 0;
 			QAPPEND(yytext+1, yyleng-1);
@@ -195,6 +276,13 @@ WSP	[\t\r\v\f\n ]
 			yy_pop_state();
 			/* Do not append last quote:
 			// QAPPEND(yytext, yyleng); */
+
+			/*
+			 * The token starts at the opening quote, not at this
+			 * closing one.
+			 */
+			asn1p_column = asn1p_string_column;
+			asn1p_token_lineno = asn1p_string_lineno;
 
 			if(asn1p_lexer_pedantic_1990
 			&& strchr(yytext, '\n')) {
@@ -214,6 +302,13 @@ WSP	[\t\r\v\f\n ]
 			const char *s = "ENCODING-CONTROL";
 			const char *p = s + sizeof("ENCODING-CONTROL") - 2;
 			for(; p >= s; p--) unput(*p);
+			/*
+			 * The scan position is back at the start of this
+			 * token, which will be matched again in the initial
+			 * state; rewind the column with it and let that
+			 * re-scan advance it again.
+			 */
+			ASN1P_COLUMN_REWIND();
 			yy_pop_state();
 		}
 	END	{
@@ -231,6 +326,8 @@ WSP	[\t\r\v\f\n ]
 	STRING		return TOK_STRING;
 
 	\"[^\"]*	{
+			asn1p_string_column = asn1p_column;
+			asn1p_string_lineno = asn1p_token_lineno;
 			asn1p_lval.tv_opaque.buf = 0;
 			asn1p_lval.tv_opaque.len = 0;
 			QAPPEND(yytext+1, yyleng-1);
@@ -299,6 +396,7 @@ ANY			{
 					return TOK_ANY;	
 				fprintf(stderr, "Keyword \"%s\" at line %d "
 					"is obsolete\n", yytext, yylineno);
+				ASN1P_COLUMN_REWIND();
 				REJECT;
 			}
 APPLICATION		return TOK_APPLICATION;
@@ -313,6 +411,7 @@ BIT			return TOK_BIT;
 BMPString		{
 				if(TYPE_LIFETIME(1994, 0))
 					return TOK_BMPString;
+				ASN1P_COLUMN_REWIND();
 				REJECT;
 			}
 BOOLEAN			return TOK_BOOLEAN;
@@ -332,6 +431,7 @@ DEFINED			{
 				fprintf(stderr, "Keyword \"%s\" at line %d "
 					"is obsolete\n", yytext, yylineno);
 				/* Deprecated since */
+				ASN1P_COLUMN_REWIND();
 				REJECT;
 			}
 DEFINITIONS		return TOK_DEFINITIONS;
@@ -400,12 +500,14 @@ UNIVERSAL		return TOK_UNIVERSAL;
 UniversalString		{
 				if(TYPE_LIFETIME(1994, 0))
 					return TOK_UniversalString;
+				ASN1P_COLUMN_REWIND();
 				REJECT;
 			}
 UTCTime			return TOK_UTCTime;
 UTF8String		{
 				if(TYPE_LIFETIME(1994, 0))
 					return TOK_UTF8String;
+				ASN1P_COLUMN_REWIND();
 				REJECT;
 			}
 VideotexString		return TOK_VideotexString;
@@ -595,6 +697,10 @@ DESCENDANTS		return TOK_DESCENDANTS;
 }
 
 <*><<EOF>>      {
+		/* EOF is an empty token at the next scan position. */
+		asn1p_column = yycolumn;
+		asn1p_token_lineno = yyline;
+		asn1p_at_eof = 1;
 		while(YYSTATE != INITIAL)
 			yy_pop_state();
 		yyterminate();
@@ -616,6 +722,48 @@ void asn1p_lexer_hack_enable_with_syntax() { yy_push_state(with_syntax); }
 /* Yet another */
 void asn1p_lexer_hack_push_encoding_control() {
 	yy_push_state(encoding_control);
+}
+
+/**
+ * Purpose: Reset source-coordinate state before scanning a new input.
+ * Original source: asn1c parser scanner.
+ * Version: 2026-11-28, PR #624.
+ * Parameters: None; the caller sets yylineno to the input's initial line.
+ * Returns: Nothing.
+ * Exceptions: None.
+ * Author: asn1c maintainers.
+ * History: Resets both token-start values and the private scan cursor for
+ *          each parse, including repeated parses in one process.
+ * Example: asn1parser.c sets asn1p_lineno, then calls this before scanning.
+ */
+void
+asn1p_lexer_reset_position(void) {
+	yycolumn = 1;
+	yyline = yylineno;
+	asn1p_column = 1;
+	asn1p_token_lineno = yylineno;
+	asn1p_string_column = 1;
+	asn1p_string_lineno = yylineno;
+	asn1p_first_match = 1;
+	asn1p_match_at_input_start = 0;
+	asn1p_at_eof = 0;
+}
+
+/**
+ * Purpose: Report whether the scanner most recently reached end of input.
+ * Original source: asn1c parser scanner.
+ * Version: 2026-11-28, PR #624.
+ * Parameters: None.
+ * Returns: Nonzero after EOF; zero after a match or scanner reset.
+ * Exceptions: None.
+ * Author: asn1c maintainers.
+ * History: Added so parser diagnostics can print empty text at EOF without
+ *          changing Flex's yytext buffer pointer.
+ * Example: yyerror() selects an empty token string when this returns nonzero.
+ */
+int
+asn1p_lexer_at_eof(void) {
+	return asn1p_at_eof;
 }
 
 static asn1c_integer_t

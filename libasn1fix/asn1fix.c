@@ -72,45 +72,20 @@ asn1f_process_diag(asn1p_t *asn, enum asn1f_flags flags,
 	return asn1f_process_ex(asn, flags, NULL, cb, key);
 }
 
-/*
- * Scan every module defined here in search for inconsistences.  Diagnostics
- * go to diag_cb when it is installed, otherwise to legacy_cb.
+/**
+ * Purpose: Apply known fixer flags and emit the matching debug preamble.
+ * Original source: asn1c fixer initialization.
+ * Version: 2026-11-28, PR #625 integration.
+ * Parameters: arg holds the call-local diagnostic context; flags are the
+ * options supplied by the caller.
+ * Returns: Flags not recognized by the fixer.
+ * Exceptions: None. Debug messages may invoke the caller's logger.
+ * Author: asn1c maintainers.
+ * History: Keeps legacy preamble text while adding structured records.
+ * Example: A1F_DEBUG enables the logger before noting other options.
  */
-static int
-asn1f_process_ex(asn1p_t *asn, enum asn1f_flags flags,
-		void (*legacy_cb)(int, const char *, ...),
-		asn1c_diag_cb diag_cb, void *diag_key) {
-	arg_t arg_s;
-	arg_t *arg = &arg_s;
-	int fatals = 0;
-	int warnings = 0;
-	int diag_failed = 0;
-	int ret;
-
-	/*
-	 * Check validity of arguments.
-	 */
-	if(asn == NULL) {
-		errno = EINVAL;
-		return -1;
-	}
-	if(asn1f_process_active) {
-		errno = EBUSY;
-		return -1;
-	}
-	asn1f_process_active = 1;
-
-	/* Keep the legacy default for later exported lookups.  During this call,
-	 * LOG gives the stack-scoped structured callback precedence. */
-	if(legacy_cb == 0) legacy_cb = _default_error_logger;
-
-	memset(arg, 0, sizeof(*arg));
-	arg->asn = asn;
-	arg->eh = legacy_cb;
-	arg->diag_cb = diag_cb;
-	arg->diag_key = diag_key;
-	arg->diag_failed = diag_cb ? &diag_failed : NULL;
-
+static enum asn1f_flags
+asn1f_configure_logging(arg_t *arg, enum asn1f_flags flags) {
 	if(flags & A1F_DEBUG) {
 		arg->debug = arg->eh;
 		/* Keep the bit: the structured channel uses it to gate debug. */
@@ -163,6 +138,49 @@ asn1f_process_ex(asn1p_t *asn, enum asn1f_flags flags,
 					"IMPORTS resolution: require explicit xp_members match");
 		}
 	}
+	return flags;
+}
+
+/*
+ * Scan every module defined here in search for inconsistences.  Diagnostics
+ * go to diag_cb when it is installed, otherwise to legacy_cb.
+ */
+static int
+asn1f_process_ex(asn1p_t *asn, enum asn1f_flags flags,
+		void (*legacy_cb)(int, const char *, ...),
+		asn1c_diag_cb diag_cb, void *diag_key) {
+	arg_t arg_s;
+	arg_t *arg = &arg_s;
+	int fatals = 0;
+	int warnings = 0;
+	int diag_failed = 0;
+	int ret;
+
+	/*
+	 * Check validity of arguments.
+	 */
+	if(asn == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+	if(asn1f_process_active) {
+		errno = EBUSY;
+		return -1;
+	}
+	asn1f_process_active = 1;
+
+	/* Keep the legacy default for later exported lookups.  During this call,
+	 * LOG gives the stack-scoped structured callback precedence. */
+	if(legacy_cb == 0) legacy_cb = _default_error_logger;
+
+	memset(arg, 0, sizeof(*arg));
+	arg->asn = asn;
+	arg->eh = legacy_cb;
+	arg->diag_cb = diag_cb;
+	arg->diag_key = diag_key;
+	arg->diag_failed = diag_cb ? &diag_failed : NULL;
+
+	flags = asn1f_configure_logging(arg, flags);
 
 	/* Exported wrappers retain legacy state only; the callback key stays local. */
 	a1f_replace_me_with_proper_interface_arg = (arg_t){
@@ -198,6 +216,8 @@ asn1f_process_ex(asn1p_t *asn, enum asn1f_flags flags,
      * PHASE I.
      */
     TQ_FOR(arg->mod, &(asn->modules), mod_next) {
+        /* Module-level diagnostics precede traversal of its expressions. */
+        arg->expr = NULL;
         arg->ns = asn1_namespace_new_from_module(arg->mod, 0);
         ret = asn1f_fix_module__phase_1(arg);
         /*
@@ -220,6 +240,7 @@ asn1f_process_ex(asn1p_t *asn, enum asn1f_flags flags,
     asn1f_apply_unique_index(0);
     /* PHASE II. */
     TQ_FOR(arg->mod, &(asn->modules), mod_next) {
+        arg->expr = NULL;
         arg->ns = asn1_namespace_new_from_module(arg->mod, 0);
         ret = asn1f_fix_module__phase_2(arg);
         if(ret == -1) fatals++;
@@ -425,7 +446,8 @@ asn1f_promote_containing_node(asn1p_t *asn, asn1p_module_t *mod,
 				   < 0) return -1;
 			} while(asn1f_containing_name_exists(asn, name));
 			identifier = strdup(name);
-			reference = asn1p_expr_new(contained->_lineno, mod);
+			reference = asn1p_expr_new_at(contained->_lineno,
+					contained->_column, mod);
 			if(!identifier || !reference) {
 				free(identifier);
 				asn1p_expr_free(reference);
@@ -1295,8 +1317,8 @@ _asn1f_diag_emit(arg_t *arg, asn1c_diag_severity severity,
 
 	diag.severity = severity;
 	diag.file = _asn1f_diag_file(arg);
-	diag.line = arg->expr ? arg->expr->_lineno : 0;
-	diag.column = 0;
+	diag.line = arg->expr && arg->expr->_lineno > 0 ? arg->expr->_lineno : 0;
+	diag.column = diag.line > 0 ? arg->expr->_column : 0;
 	diag.token = NULL;
 	diag.message = msg;
 

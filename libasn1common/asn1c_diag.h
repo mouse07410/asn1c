@@ -8,9 +8,10 @@
  * Every pointer in a record is borrowed: it is valid only for the duration of
  * the callback, and a caller that needs to keep a string must copy it.
  *
- * A zero line/column and a NULL file/token always mean "unknown"; they are
- * never a guess.  The column is carried here but is 0 until the lexer tracks
- * it, and the token is filled by the parser only.
+ * Zero coordinates and NULL file/token indicate unavailable information.
+ * Parser locations are token starts. Fixer expression locations are advisory
+ * because the parser records them when reducing a production. Token text is
+ * supplied by the parser only, with an empty string at end of input.
  */
 #ifndef	ASN1C_DIAG_H
 #define	ASN1C_DIAG_H

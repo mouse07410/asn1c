@@ -32,15 +32,14 @@ int asn1f_process(asn1p_t *_asn,
 	void (*error_log_callback)(int _severity, const char *fmt, ...));
 
 /*
- * Same as asn1f_process(), but report every diagnostic through the callback
- * instead of printing.  A record carries the module file and the expression
- * line the fixer knows; column is 0 and token is NULL.  The callback, its key
+ * Send contextual fixer diagnostics to cb, or use the default logger when
+ * cb is NULL. A record carries the expression's source coordinates when
+ * available; token is NULL. The callback, its key
  * and the message pointer are only valid during the call.  The fixer is
  * sequential and non-reentrant; attempting to call either process entry
  * point from its callback fails with EBUSY.  A reported ERROR makes this
  * callback API return -1 even if an internal path otherwise returns success.
- * The callback does not capture direct stderr writes from grammar actions,
- * lexer code, or standalone constraint-range checks.
+ * Standalone constraint-range checks continue writing directly to stderr.
  */
 int asn1f_process_diag(asn1p_t *_asn,
 	enum asn1f_flags,
