@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 
 #include "asn1parser.h"
 #include "asn1p_list.h"
@@ -17,6 +18,13 @@ void *asn1p_restart(FILE *);
 
 extern int asn1p_lineno;
 
+/*
+ * The diagnostic state variables are visible to yyerror() while parsing.
+ * Both are cleared before the public entry point returns.
+ */
+asn1c_diag_cb asn1p_diag_cb;
+void *asn1p_diag_key;
+
 static int _asn1p_set_flags(enum asn1p_flags flags);
 static int _asn1p_fix_modules(asn1p_t *a, const char *fname);
 
@@ -24,19 +32,62 @@ static int _asn1p_fix_modules(asn1p_t *a, const char *fname);
  * Parse the given buffer.
  */
 asn1p_t *
-asn1p_parse_buffer(const char *buffer, int size /* = -1 */, const char *debug_filename, int initial_lineno, enum asn1p_flags flags) {
+asn1p_parse_buffer(const char *buffer, int size, const char *debug_filename,
+                   int initial_lineno, enum asn1p_flags flags) {
+	return asn1p_parse_buffer_diag(buffer, size, debug_filename,
+		initial_lineno, flags, NULL, NULL);
+}
+
+/**
+ * Purpose: Parse a byte buffer with optional structured diagnostics.
+ * Original source: asn1c's buffer parser.
+ * Version: 2026-11-28, PR #625.
+ * Parameters: buffer contains the input, size is its byte count (negative
+ * for a NUL-terminated string), debug_filename labels the input,
+ * initial_lineno sets the first source line, and flags select parser options.
+ * cb receives diagnostics synchronously with the supplied key.
+ * Returns: An owned tree on success or NULL on failure.
+ * Exceptions: None. EBUSY indicates callback re-entry.
+ * Author: Javier (@mr-j0nes) and the asn1c maintainers.
+ * History: Added keyed diagnostics and checked Flex's input length limit.
+ * Example: asn1p_parse_buffer_diag(text, -1, "schema.asn1", 1, A1P_NOFLAGS, cb, key).
+ */
+asn1p_t *
+asn1p_parse_buffer_diag(const char *buffer, int size, const char *debug_filename,
+                        int initial_lineno, enum asn1p_flags flags, asn1c_diag_cb cb, void *key) {
 	asn1p_t *a = 0;
 	void *ap;
 	void *ybuf;
 	int ret;
 
+	/* Reject callback re-entry before changing any scanner state. */
+	if(asn1p_diag_cb) {
+		errno = EBUSY;
+		return NULL;
+	}
+	if(!buffer) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	/* Flex uses an int length and appends two end-of-buffer bytes. */
+	if(size < 0) {
+		size_t len = strlen(buffer);
+		if(len > INT_MAX - 2) {
+			errno = EOVERFLOW;
+			return NULL;
+		}
+		size = (int)len;
+	}
+	if(size > INT_MAX - 2) {
+		errno = EOVERFLOW;
+		return NULL;
+	}
+
 	if(_asn1p_set_flags(flags)) {
 		/* EINVAL */
 		return 0;
 	}
-
-	if(size < 0)
-		size = (int)strlen(buffer);
 
 	ybuf = asn1p__scan_bytes(buffer, size);
 	if(!ybuf) {
@@ -48,7 +99,11 @@ asn1p_parse_buffer(const char *buffer, int size /* = -1 */, const char *debug_fi
 
 	ap = (void *)&a;
 	asn1p_parse_debug_filename = debug_filename;
+	asn1p_diag_cb = cb;
+	asn1p_diag_key = key;
 	ret = asn1p_parse(ap);
+	asn1p_diag_cb = NULL;
+	asn1p_diag_key = NULL;
 	asn1p_parse_debug_filename = NULL;
 
 	/* Release the scanner buffer and start-condition stack. */
@@ -84,6 +139,23 @@ asn1p_parse_buffer(const char *buffer, int size /* = -1 */, const char *debug_fi
  */
 asn1p_t *
 asn1p_parse_file(const char *filename, enum asn1p_flags flags) {
+	return asn1p_parse_file_diag(filename, flags, NULL, NULL);
+}
+
+/**
+ * Purpose: Parse a file with optional structured diagnostics.
+ * Original source: asn1c's file parser.
+ * Version: 2026-11-28, PR #625.
+ * Parameters: filename names the file, flags select parser options, and cb
+ * receives diagnostics synchronously with the supplied key.
+ * Returns: An owned tree on success or NULL on failure.
+ * Exceptions: None. File input errors go to stderr. EBUSY indicates re-entry.
+ * Author: Javier (@mr-j0nes) and the asn1c maintainers.
+ * History: Added the keyed entry point alongside asn1p_parse_file().
+ * Example: asn1p_parse_file_diag("schema.asn1", A1P_NOFLAGS, cb, key).
+ */
+asn1p_t *
+asn1p_parse_file_diag(const char *filename, enum asn1p_flags flags, asn1c_diag_cb cb, void *key) {
 #ifndef	_WIN32
 	struct stat sb;
 #endif
@@ -91,6 +163,16 @@ asn1p_parse_file(const char *filename, enum asn1p_flags flags) {
 	void *ap;
 	FILE *fp;
 	int ret;
+
+	/* Reject callback re-entry before opening a file or touching the lexer. */
+	if(asn1p_diag_cb) {
+		errno = EBUSY;
+		return NULL;
+	}
+	if(!filename) {
+		errno = EINVAL;
+		return NULL;
+	}
 
 	if(_asn1p_set_flags(flags)) {
 		errno = EINVAL;
@@ -122,7 +204,11 @@ asn1p_parse_file(const char *filename, enum asn1p_flags flags) {
 
 	ap = (void *)&a;
 	asn1p_parse_debug_filename = filename;
+	asn1p_diag_cb = cb;
+	asn1p_diag_key = key;
 	ret = asn1p_parse(ap);
+	asn1p_diag_cb = NULL;
+	asn1p_diag_key = NULL;
 	asn1p_parse_debug_filename = NULL;
 
 	/* The scanner owns its buffer; the wrapper owns the file. */

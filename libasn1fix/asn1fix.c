@@ -22,6 +22,9 @@ static int asn1f_fix_late_containing(asn1p_t *asn, arg_t *arg);
 static int asn1f_reject_late_containing(asn1p_t *asn, arg_t *arg);
 static void asn1f_clear_phase1_marks(asn1p_t *asn);
 static int asn1f_has_containing(asn1p_t *asn, asn1p_module_t *mod, asn1p_expr_t *expr);
+static int asn1f_process_ex(asn1p_t *asn, enum asn1f_flags flags,
+                            error_logger_f legacy_cb, asn1c_diag_cb diag_cb,
+                            void *diag_key);
 
 /* Private state variable: this module declaration was promoted from contents. */
 #define ASN1F_CONTAINING_ROOT (1u << 9)
@@ -46,6 +49,8 @@ static size_t asn1f_containing_count;
 static int asn1f_containing_seen;
 /* state variable: inspect constraint trees without modifying templates. */
 static int asn1f_containing_scan_only;
+/* state variable: guards sequential fixer entry against callback reentry. */
+static int asn1f_process_active;
 
 arg_t a1f_replace_me_with_proper_interface_arg;
 
@@ -55,9 +60,31 @@ arg_t a1f_replace_me_with_proper_interface_arg;
 int
 asn1f_process(asn1p_t *asn, enum asn1f_flags flags,
 		error_logger_f error_logger) {
-	arg_t arg;
+	return asn1f_process_ex(asn, flags, error_logger, NULL, NULL);
+}
+
+/*
+ * Same, but report every diagnostic through a structured callback.
+ */
+int
+asn1f_process_diag(asn1p_t *asn, enum asn1f_flags flags,
+		asn1c_diag_cb cb, void *key) {
+	return asn1f_process_ex(asn, flags, NULL, cb, key);
+}
+
+/*
+ * Scan every module defined here in search for inconsistences.  Diagnostics
+ * go to diag_cb when it is installed, otherwise to legacy_cb.
+ */
+static int
+asn1f_process_ex(asn1p_t *asn, enum asn1f_flags flags,
+		void (*legacy_cb)(int, const char *, ...),
+		asn1c_diag_cb diag_cb, void *diag_key) {
+	arg_t arg_s;
+	arg_t *arg = &arg_s;
 	int fatals = 0;
 	int warnings = 0;
+	int diag_failed = 0;
 	int ret;
 
 	/*
@@ -67,59 +94,89 @@ asn1f_process(asn1p_t *asn, enum asn1f_flags flags,
 		errno = EINVAL;
 		return -1;
 	}
-
-	/*
-	 * If errors handler is not specified, default to internal one.
-	 */
-	if(error_logger == 0) {
-		error_logger = _default_error_logger;
+	if(asn1f_process_active) {
+		errno = EBUSY;
+		return -1;
 	}
+	asn1f_process_active = 1;
 
-	memset(&arg, 0, sizeof(arg));
-	arg.asn = asn;
-	arg.eh = error_logger;
+	/* Keep the legacy default for later exported lookups.  During this call,
+	 * LOG gives the stack-scoped structured callback precedence. */
+	if(legacy_cb == 0) legacy_cb = _default_error_logger;
+
+	memset(arg, 0, sizeof(*arg));
+	arg->asn = asn;
+	arg->eh = legacy_cb;
+	arg->diag_cb = diag_cb;
+	arg->diag_key = diag_key;
+	arg->diag_failed = diag_cb ? &diag_failed : NULL;
 
 	if(flags & A1F_DEBUG) {
-		arg.debug = arg.eh;
-		arg.debug(-1, "Called %s() with flags %d", __func__, flags);
+		arg->debug = arg->eh;
+		/* Keep the bit: the structured channel uses it to gate debug. */
+		arg->flags |= A1F_DEBUG;
+		if(arg->diag_cb)
+			asn1f_diag_debug(arg, "Called asn1f_process() with flags %d",
+			                 flags);
+		else if(arg->debug)
+			arg->debug(-1, "Called %s() with flags %d",
+			           "asn1f_process", flags);
 		flags &= ~A1F_DEBUG;
 	}
 
 	/* Allow SIZE() constraint for INTEGER and other types */
 	if(flags & A1F_EXTENDED_SizeConstraint) {
-		arg.flags |= A1F_EXTENDED_SizeConstraint;
+		arg->flags |= A1F_EXTENDED_SizeConstraint;
 		flags &= ~A1F_EXTENDED_SizeConstraint;
-		if(arg.debug) {
-			arg.debug(-1,
-				"Extended SizeConstraint support enabled");
+		if(arg->flags & A1F_DEBUG) {
+			if(arg->diag_cb)
+				asn1f_diag_debug(arg,
+					"Extended SizeConstraint support enabled");
+			else if(arg->debug)
+				arg->debug(-1,
+					"Extended SizeConstraint support enabled");
 		}
 	}
 
 	if(flags & A1F_COMPOUND_NAMES) {
-		arg.flags |= A1F_COMPOUND_NAMES;
+		arg->flags |= A1F_COMPOUND_NAMES;
 		flags &= ~A1F_COMPOUND_NAMES;
-		if(arg.debug) {
-			arg.debug(-1,
-				"Allow the same symbol name defined in two different modules");
+		if(arg->flags & A1F_DEBUG) {
+			if(arg->diag_cb)
+				asn1f_diag_debug(arg,
+					"Allow the same symbol name defined in two different modules");
+			else if(arg->debug)
+				arg->debug(-1,
+					"Allow the same symbol name defined in two different modules");
 		}
 	}
 
 	if(flags & A1F_PREFER_IMPORT_SOURCE) {
-		arg.flags |= A1F_PREFER_IMPORT_SOURCE;
+		arg->flags |= A1F_PREFER_IMPORT_SOURCE;
 		flags &= ~A1F_PREFER_IMPORT_SOURCE;
-		if(arg.debug) {
-			arg.debug(-1,
-				"IMPORTS resolution: require explicit xp_members match");
+		if(arg->flags & A1F_DEBUG) {
+			if(arg->diag_cb)
+				asn1f_diag_debug(arg,
+					"IMPORTS resolution: require explicit xp_members match");
+			else if(arg->debug)
+				arg->debug(-1,
+					"IMPORTS resolution: require explicit xp_members match");
 		}
 	}
 
-	a1f_replace_me_with_proper_interface_arg = arg;
+	/* Exported wrappers retain legacy state only; the callback key stays local. */
+	a1f_replace_me_with_proper_interface_arg = (arg_t){
+		.eh = arg->eh,
+		.debug = arg->debug,
+		.flags = arg->flags,
+	};
 
 	/*
 	 * Check that we haven't missed an unknown flag.
 	 */
 	if(flags) {
 		errno = EINVAL;
+		asn1f_process_active = 0;
 		return -1;
 	}
 
@@ -128,29 +185,32 @@ asn1f_process(asn1p_t *asn, enum asn1f_flags flags,
 	asn1f_containing_count = 0;
 	asn1f_containing_seen = 0;
 	asn1f_containing_scan_only = 0;
-	TQ_FOR(arg.mod, &(asn->modules), mod_next) {
-		if(asn1f_promote_containing_module(asn, arg.mod,
-		                                  &asn1f_containing_count)) return -1;
+	TQ_FOR(arg->mod, &(asn->modules), mod_next) {
+		if(asn1f_promote_containing_module(asn, arg->mod,
+		                                  &asn1f_containing_count)) {
+			asn1f_process_active = 0;
+			return -1;
+		}
 	}
 
     /*
      * Process each module in the list.
      * PHASE I.
      */
-    TQ_FOR(arg.mod, &(asn->modules), mod_next) {
-        arg.ns = asn1_namespace_new_from_module(arg.mod, 0);
-        ret = asn1f_fix_module__phase_1(&arg);
+    TQ_FOR(arg->mod, &(asn->modules), mod_next) {
+        arg->ns = asn1_namespace_new_from_module(arg->mod, 0);
+        ret = asn1f_fix_module__phase_1(arg);
         /*
          * These lines are used for illustration purposes.
          * RET2RVAL() is used everywhere else.
          */
         if(ret == -1) fatals++;
         if(ret == 1) warnings++;
-        asn1_namespace_free(arg.ns);
-        arg.ns = 0;
+        asn1_namespace_free(arg->ns);
+        arg->ns = 0;
     }
     if((asn1f_containing_count || asn1f_containing_seen)
-       && asn1f_fix_late_containing(asn, &arg)) fatals++;
+       && asn1f_fix_late_containing(asn, arg)) fatals++;
     /*
      * Generated source files may contain definitions from several top-level
      * assignments, including parameterized specializations. Keep their inner
@@ -159,27 +219,35 @@ asn1f_process(asn1p_t *asn, enum asn1f_flags flags,
      */
     asn1f_apply_unique_index(0);
     /* PHASE II. */
-    TQ_FOR(arg.mod, &(asn->modules), mod_next) {
-        arg.ns = asn1_namespace_new_from_module(arg.mod, 0);
-        ret = asn1f_fix_module__phase_2(&arg);
+    TQ_FOR(arg->mod, &(asn->modules), mod_next) {
+        arg->ns = asn1_namespace_new_from_module(arg->mod, 0);
+        ret = asn1f_fix_module__phase_2(arg);
         if(ret == -1) fatals++;
         if(ret == 1) warnings++;
-        asn1_namespace_free(arg.ns);
-        arg.ns = 0;
+        asn1_namespace_free(arg->ns);
+        arg->ns = 0;
     }
-	if(asn1f_reject_late_containing(asn, &arg)) fatals++;
+	if(asn1f_reject_late_containing(asn, arg)) fatals++;
 	/* Do not expose private phase state to later compiler operations. */
 	asn1f_clear_phase1_marks(asn);
 
+	/*
+	 * Refresh the snapshot for later compiler lookups.  Keep only the
+	 * legacy channel: the structured callback and its key were scoped to
+	 * this call, while eh is the caller's own function.  Omitting the diag
+	 * fields leaves them NULL in the zero-initialised compound literal.
+	 */
 	a1f_replace_me_with_proper_interface_arg = (arg_t){
-		.eh = arg.eh,
-		.debug = arg.debug,
-		.flags = arg.flags,
+		.eh = arg->eh,
+		.debug = arg->debug,
+		.flags = arg->flags & ~A1F_DEBUG,
 	};
 
 	/*
 	 * Compute a return value.
 	 */
+	asn1f_process_active = 0;
+	if(diag_cb && diag_failed) return -1;
 	return fatals?-1:warnings?1:0;
 }
 
@@ -1171,6 +1239,90 @@ oid_certainly_equal(const asn1p_oid_t *a, const asn1p_oid_t *b) {
 		}
 	}
 	return 1;
+}
+
+/*
+ * The file a diagnostic belongs to: the module's source file, or the source
+ * file of the expression's module when only the expression is set.
+ */
+static const char *
+_asn1f_diag_file(arg_t *arg) {
+	if(arg->expr && arg->expr->module
+	&& arg->expr->module->source_file_name)
+		return arg->expr->module->source_file_name;
+	if(arg->mod && arg->mod->source_file_name)
+		return arg->mod->source_file_name;
+	return NULL;
+}
+
+/*
+ * Format the message once and hand one record to the installed callback.
+ * The record's pointers live only for the duration of that call.
+ */
+static void
+_asn1f_diag_emit(arg_t *arg, asn1c_diag_severity severity,
+                 const char *fmt, va_list ap) {
+	char stackbuf[256];
+	char *allocated = NULL;
+	const char *msg = stackbuf;
+	asn1c_diag_t diag;
+	va_list aq;
+	int saved_errno = errno;
+	int n;
+
+	if(arg->diag_cb == NULL) return;
+	if(severity == ASN1C_DIAG_ERROR && arg->diag_failed)
+		*arg->diag_failed = 1;
+
+	va_copy(aq, ap);
+	n = vsnprintf(stackbuf, sizeof(stackbuf), fmt, aq);
+	va_end(aq);
+	if(n < 0) {
+		msg = "diagnostic formatting failed";
+	} else if((size_t)n >= sizeof(stackbuf)) {
+		allocated = malloc((size_t)n + 1);
+		if(allocated != NULL) {
+			va_copy(aq, ap);
+			n = vsnprintf(allocated, (size_t)n + 1, fmt, aq);
+			va_end(aq);
+			if(n >= 0) msg = allocated;
+			else {
+				free(allocated);
+				allocated = NULL;
+			}
+		}
+	}
+
+	diag.severity = severity;
+	diag.file = _asn1f_diag_file(arg);
+	diag.line = arg->expr ? arg->expr->_lineno : 0;
+	diag.column = 0;
+	diag.token = NULL;
+	diag.message = msg;
+
+	arg->diag_cb(arg->diag_key, &diag);
+
+	free(allocated);
+	errno = saved_errno;
+}
+
+void
+asn1f_diag_report(arg_t *arg, asn1c_diag_severity severity,
+                  const char *fmt, ...) {
+	va_list ap;
+
+	va_start(ap, fmt);
+	_asn1f_diag_emit(arg, severity, fmt, ap);
+	va_end(ap);
+}
+
+void
+asn1f_diag_debug(arg_t *arg, const char *fmt, ...) {
+	va_list ap;
+
+	va_start(ap, fmt);
+	_asn1f_diag_emit(arg, ASN1C_DIAG_DEBUG, fmt, ap);
+	va_end(ap);
 }
 
 /*

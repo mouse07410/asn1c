@@ -19,6 +19,7 @@ EXTRA_DIST = README.md INSTALL.md REQUIREMENTS.md FAQ LICENSE BUGS .github/copil
 
 # Preserve documentation paths in release archives and installed documentation.
 nobase_dist_docs_DATA = docs/strict-mode.md docs/strict-mode-validation.md \
+    docs/compiler-diagnostics.md \
     docs/binary-codec-support.md docs/cbor-standards-review.md docs/cer-encoder-plan.md \
     docs/issues-578-581-security-review.md docs/issue-611-review.md docs/jer-streaming-design.md \
     docs/issues-582-584-review.md docs/issues-582-per-alphabet.md \

@@ -76,7 +76,7 @@ asn1f_fetch_reference_tags(arg_t *arg, struct asn1p_type_tag_s **tags,
 static int
 asn1f_fetch_tags_impl(arg_t *arg, struct asn1p_type_tag_s **tags, int count, int skip, enum asn1f_aft_flags_e flags) {
 	asn1p_expr_t *expr = arg->expr;
-	if(arg->debug) {
+	if(arg->debug || (arg->diag_cb && (arg->flags & A1F_DEBUG))) {
 		const char *type_name = ASN_EXPR_TYPE2STR(expr->expr_type);
 		DEBUG("Fetching tag from %s: meta %d, type %s",
 			expr->Identifier ? expr->Identifier : "anonymous type",
@@ -183,6 +183,42 @@ asn1f_fetch_tags_run(arg_t *arg, struct asn1p_type_tag_s **tags_r, enum asn1f_af
 	return count;
 }
 
+/*
+ * Extract one tag from a local fixer argument while preserving all channels.
+ */
+static int
+asn1f_fetch_outmost_tag_run(arg_t *arg, asn1p_expr_t *expr,
+                            struct asn1p_type_tag_s *tag,
+                            enum asn1f_aft_flags_e flags) {
+	arg_t local;
+	struct asn1p_type_tag_s *tags = NULL;
+	int count;
+
+	if(arg == NULL || expr == NULL || tag == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+	local = *arg;
+	local.expr = expr;
+	count = asn1f_fetch_tags_run(&local, &tags, flags | AFT_FETCH_OUTMOST);
+	if(count < 0) return count;
+	if(count == 0) return ASN1F_TAG_EXTERNAL;
+	*tag = tags[0];
+	free(tags);
+	return 0;
+}
+
+/*
+ * Fetch using the active fixer context.  The local copy avoids modifying the
+ * current expression while retaining callbacks, keys, flags, and logger state.
+ */
+int
+asn1f_fetch_outmost_tag_with_arg(arg_t *arg, asn1p_expr_t *expr,
+                                 struct asn1p_type_tag_s *tag,
+                                 enum asn1f_aft_flags_e flags) {
+	return asn1f_fetch_outmost_tag_run(arg, expr, tag, flags);
+}
+
 int
 asn1f_fetch_outmost_tag(asn1p_t *asn, asn1_namespace_t *ns, asn1p_module_t *mod, asn1p_expr_t *expr, struct asn1p_type_tag_s *tag, enum asn1f_aft_flags_e flags) {
 	return asn1f_fetch_outmost_tag_ex(asn, ns, mod, expr, tag, flags,
@@ -190,21 +226,21 @@ asn1f_fetch_outmost_tag(asn1p_t *asn, asn1_namespace_t *ns, asn1p_module_t *mod,
 }
 
 int
-asn1f_fetch_outmost_tag_ex(asn1p_t *asn, asn1_namespace_t *ns, asn1p_module_t *mod, asn1p_expr_t *expr, struct asn1p_type_tag_s *tag, enum asn1f_aft_flags_e flags, asn1f_logger_f logger, int debug_enabled) {
-	struct asn1p_type_tag_s *tags;
-	int count;
+asn1f_fetch_outmost_tag_ex(asn1p_t *asn, asn1_namespace_t *ns,
+                           asn1p_module_t *mod, asn1p_expr_t *expr,
+                           struct asn1p_type_tag_s *tag,
+                           enum asn1f_aft_flags_e flags,
+                           asn1f_logger_f logger, int debug_enabled) {
+	arg_t arg;
 
-	flags |= AFT_FETCH_OUTMOST;
-
-	count = asn1f_fetch_tags_ex(asn, ns, mod, expr, &tags, flags, logger,
-		debug_enabled);
-	if(count < 0) return count;
-	if(count == 0) return ASN1F_TAG_EXTERNAL;
-
-	*tag = tags[0];
-	free(tags);
-
-	return 0;
+	memset(&arg, 0, sizeof(arg));
+	arg.asn = asn;
+	arg.ns = ns;
+	arg.mod = mod;
+	arg.flags = a1f_replace_me_with_proper_interface_arg.flags;
+	arg.eh = logger;
+	arg.debug = debug_enabled ? logger : NULL;
+	return asn1f_fetch_outmost_tag_run(&arg, expr, tag, flags);
 }
 
 int

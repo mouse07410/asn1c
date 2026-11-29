@@ -1,4 +1,9 @@
 Changes since v1.5.3:
+	* Add structured diagnostics to the parser and fixer (PR #625 by Javier /
+	  @mr-j0nes). Keep the fixer CLI on its legacy logger for late lookup output,
+	  scope keyed callbacks to one fixer call, and route constraint tag fetches
+	  through the active diagnostic context. Preserve errno and diagnostic
+	  severity when formatting fails or allocation requires truncating text.
 	* Generate large C BER tag constants with unsigned shifts. Reject tag
 	  numbers outside the C runtime's packed tag range before writing output,
 	  and reserve the all-ones member tag for unknown tags.

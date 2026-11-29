@@ -162,6 +162,7 @@ static int asn1c_run_pipeline(asn1c_cli_options_t *, int, int, char **,
 static int fixer_fatal_count; /* FATAL diagnostics via fixer_error_logger */
 static int fixer_warned; /* Warning state variable set by fixer_error_logger. */
 static void fixer_error_logger(int _severity, const char *fmt, ...);
+static void parser_diag_sink(void *key, const asn1c_diag_t *diag);
 
 /*
  * Initialize C's historical defaults and the separate Rust codec selection.
@@ -993,7 +994,8 @@ asn1c_parse_inputs(int count, char **inputs, enum asn1p_flags parser_flags,
     for(index = 0; index < count; index++) {
         asn1p_t *new_tree;
         errno = 0;
-        new_tree = asn1p_parse_file(inputs[index], parser_flags);
+        new_tree = asn1p_parse_file_diag(inputs[index], parser_flags,
+                                         parser_diag_sink, NULL);
         if(!new_tree) {
             int parse_errno = errno;
             fprintf(stderr, "Cannot parse \"%s\"\n", inputs[index]);
@@ -1240,7 +1242,8 @@ import_standard_module_file(asn1p_t *asn, const char *directory,
     full_name = malloc(full_len);
     if(!full_name) return -1;
     snprintf(full_name, full_len, "%s/%s", directory, filename);
-    new_asn = asn1p_parse_file(full_name, A1P_NOFLAGS);
+    new_asn = asn1p_parse_file_diag(full_name, A1P_NOFLAGS,
+                                    parser_diag_sink, NULL);
     if(!new_asn) {
         fprintf(stderr, "WARNING: Cannot parse standard module \"%s\"\n", full_name);
         free(full_name);
@@ -1375,6 +1378,22 @@ fixer_error_logger(int _severity, const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fprintf(stderr, "\n");
+}
+
+/*
+ * Same line the parser prints without a callback: the record carries the
+ * file, line and offending token, so the CLI re-creates the historical text.
+ */
+static void
+parser_diag_sink(void *key, const asn1c_diag_t *diag) {
+    (void)key;
+    if(diag->severity != ASN1C_DIAG_ERROR) return;
+    fprintf(stderr,
+            "ASN.1 grammar parse error "
+            "near %s:%d (token \"%s\"): %s\n",
+            diag->file ? diag->file : "(null)", diag->line,
+            diag->token ? diag->token : "",
+            diag->message ? diag->message : "");
 }
 
 /*

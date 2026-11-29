@@ -245,6 +245,11 @@ for a short installation guide.
 
 ## Documentation
 
+Applications that use the parser and fixer libraries can receive structured
+diagnostics through keyed callbacks. See the
+[parser and fixer diagnostics guide](docs/compiler-diagnostics.md) for the
+record format, callback lifetime, and stderr behavior.
+
 `--rust` selects native Rust output as a complete compiler mode. It generates a
 standalone Cargo package with safe, dependency-free UPER and CER codecs for
 BOOLEAN, NULL, and finite nonextensible INTEGER ranges fitting `i64`.
