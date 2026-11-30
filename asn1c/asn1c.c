@@ -163,6 +163,7 @@ static int fixer_fatal_count; /* FATAL diagnostics via fixer_error_logger */
 static int fixer_warned; /* Warning state variable set by fixer_error_logger. */
 static void fixer_error_logger(int _severity, const char *fmt, ...);
 static void parser_diag_sink(void *key, const asn1c_diag_t *diag);
+static void compiler_diag_sink(void *key, const asn1c_diag_t *diag);
 
 /*
  * Initialize C's historical defaults and the separate Rust codec selection.
@@ -1108,10 +1109,11 @@ asn1c_run_pipeline(asn1c_cli_options_t *options, int argc, int optc,
                                           ? options->rust_runtime_dir : NULL;
     target_options.rust_codecs = options->rust_target
                                      ? options->rust_codec_flags : 0;
-    if(asn1_compile_with_target(
+    if(asn1_compile_with_target_diag(
            asn, options->skeletons_dir,
            options->destdir ? options->destdir : "", options->compiler_flags,
-           argc, optc, argv, options->complex_threshold, &target_options))
+           argc, optc, argv, options->complex_threshold, &target_options,
+           compiler_diag_sink, NULL))
         result = EX_SOFTWARE;
     if(fixer_fatal_count) result = EX_SOFTWARE;
     return result;
@@ -1378,6 +1380,28 @@ fixer_error_logger(int _severity, const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fprintf(stderr, "\n");
+}
+
+/*
+ * Reprint the compiler's historical stderr text. The record's message has no
+ * prefix, so add the one default_logger_cb() prints for the severity (none
+ * for an unknown severity) and terminate the line; the message itself is
+ * printed as data so a stray '%' cannot change it.
+ *
+ * The compiler's own fatal count keeps the return value authoritative, so
+ * this sink does not touch fixer_fatal_count or fixer_warned.
+ */
+static void
+compiler_diag_sink(void *key, const asn1c_diag_t *diag) {
+    const char *pfx = "";
+
+    (void)key;
+    switch(diag->severity) {
+    case ASN1C_DIAG_DEBUG: pfx = "DEBUG: "; break;
+    case ASN1C_DIAG_WARNING: pfx = "WARNING: "; break;
+    case ASN1C_DIAG_ERROR: pfx = "FATAL: "; break;
+    }
+    fprintf(stderr, "%s%s\n", pfx, diag->message ? diag->message : "");
 }
 
 /*
