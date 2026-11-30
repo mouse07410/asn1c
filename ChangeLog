@@ -1,4 +1,10 @@
 Changes since v1.5.3:
+	* Build unber and enber against the skeletons even when generated runtime
+	  copies (asn_application.h, asn_config.h, ...) sit in the top build
+	  directory: their include path now lists the skeletons before the build
+	  root, so a stale asn_config.h that disables BER/XER no longer breaks
+	  the build. check-diag compiles with A1C_PRINT_COMPILED only, so it no
+	  longer writes generated sources into the current directory.
 	* Export the compiler's diagnostics through a keyed callback
 	  (asn1_compile_with_target_diag; asn1_compile_with_target is the
 	  NULL-callback wrapper) and convert the command-line compiler to a sink

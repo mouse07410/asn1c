@@ -1428,8 +1428,9 @@ check_compiler_failure_then_clean(void) {
     memset(&cap, 0, sizeof(cap));
     if(capture_start(stdout, &saved_out, &tmp_out) != 0
        || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
-    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", 0, 0, 0,
-                                        NULL, 0, &opts, capture_cb, &cap);
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED, 0, 0, NULL, 0,
+                                        &opts, capture_cb, &cap);
     capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
     capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
     asn1p_delete(asn);
@@ -1440,8 +1441,9 @@ check_compiler_failure_then_clean(void) {
     memset(&cap, 0, sizeof(cap));
     if(capture_start(stdout, &saved_out, &tmp_out) != 0
        || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
-    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", 0, 0, 0,
-                                        NULL, 0, &opts, capture_cb, &cap);
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED, 0, 0, NULL, 0,
+                                        &opts, capture_cb, &cap);
     capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
     capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
     asn1p_delete(asn);
