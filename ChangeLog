@@ -14,6 +14,17 @@ Changes since v1.5.3:
 	  Release the name-clash finder on every compile exit, so a failed compile
 	  no longer leaves global state that aborts the next compile in the same
 	  process.
+	* Harden the compiler diagnostics (follow-up to PR #626): reject
+	  re-entering a compiler entry point from a diagnostic callback with
+	  EBUSY instead of aborting or corrupting the name-clash finder; count a
+	  FATAL even when no channel is installed; fail -flist-deps style
+	  dependency listing when it raised a FATAL; report negative coordinates
+	  as zero; print the full legacy message when formatting runs out of
+	  memory. Document that a fixed tree is compiled once, that parser and
+	  fixer calls from a compiler callback are unsupported, and that fixer
+	  lookups during code generation keep the fixer's legacy logger. Add
+	  reentry, failure-then-success, debug-naming reentry and negative-column
+	  tests; check-diag now also runs from the source root.
 	* Resolve Bison conflicts in encoding controls, class fields, and actual
 	  parameters. Recognize AS explicitly in encoding controls, distinguish
 	  qualified type and value references, and retain bare NULL as a value

@@ -71,3 +71,15 @@ copy). A diagnostic whose text cannot be formatted is still delivered, with
 the placeholder text `diagnostic formatting failed`, rather than silently
 dropped. For `ASN1C_TARGET_RUST` the callback is not carried: the Rust
 backend keeps printing its own diagnostics.
+
+Compiler callbacks are not reentrant: calling `asn1_compile`,
+`asn1_compile_with_target`, `asn1_compile_with_target_diag` or
+`asn1c_debug_type_naming` from a compiler callback fails (or returns early)
+with `errno` set to `EBUSY`, and the outer compile continues. Calling the
+parser (`asn1p_*`) or fixer (`asn1f_process*`) from a compiler callback is
+unsupported and its behavior is undefined, because they share the tree and the
+fixer's lookup state. Compile a fixed tree once: naming marks persist on the
+tree, so recompiling it can miss name clashes. The fixer lookups the compiler
+performs during code generation (`asn1f_*_ex`) report through the fixer's last
+legacy logger, not through this callback and not into the compiler's return
+value. Negative coordinates are reported as zero.

@@ -24,10 +24,13 @@ asn_target_long_size_e asn1c_target_long_size = ASN_TARGET_LONG_AUTO;
 #define ASN1C_DIAG_HEAP_MAX	(64 * 1024)
 
 static void default_logger_cb(int, const char *fmt, ...);
+static void default_logger_vcb(int, const char *fmt, va_list ap);
 static char *asn1c_diag_vformat(const char *fmt, va_list ap,
                                 char *stackbuf, size_t stacksize);
 /* FATAL diagnostics, counted on whichever channel receives them. */
 static int compiler_fatal_count;
+/* state variable: rejects compiler entry-point reentry during a callback. */
+static int asn1c_compile_active;
 static int asn1c_compile_expr(arg_t *arg, const asn1c_ioc_table_and_objset_t *);
 static int asn1c_detach_streams(asn1p_expr_t *expr);
 static int asn1_compile_c(asn1p_t *, const char *, const char *,
@@ -79,15 +82,30 @@ asn1_compile_with_target_diag(asn1p_t *asn, const char *datadir,
         fprintf(stderr, "asn1c: strict mode conflicts with permissive options\n");
         return -1;
     }
+	/*
+	 * The backends keep process-global state (name-clash finder, fatal
+	 * count, naming buffers): a callback that re-enters would corrupt it.
+	 */
+	if(asn1c_compile_active) {
+		errno = EBUSY;
+		return -1;
+	}
+	asn1c_compile_active = 1;
 	if(target_options && target_options->target == ASN1C_TARGET_RUST) {
 		/* The Rust backend prints its own diagnostics: the pair stops here. */
-		return asn1c_rust_compile(asn, target_options->rust_runtime_dir,
+		int ret = asn1c_rust_compile(asn, target_options->rust_runtime_dir,
 		                           destdir, target_options->rust_codecs,
 		                           !!(flags & A1C_TOLERANT_UTC_TIME),
 		                           !!(flags & A1C_STRICT_MODE));
+		asn1c_compile_active = 0;
+		return ret;
 	}
-	return asn1_compile_c(asn, datadir, destdir, flags, argc, optc, argv,
-	                      complex_threshold, cb, key);
+	{
+		int ret = asn1_compile_c(asn, datadir, destdir, flags, argc, optc, argv,
+		                         complex_threshold, cb, key);
+		asn1c_compile_active = 0;
+		return ret;
+	}
 }
 
 /*
@@ -194,6 +212,7 @@ asn1_compile_c(asn1p_t *asn, const char *datadir, const char *destdir,
 	if(ret) {
 		/* The finder is global: a later compile asserts if it survives. */
 		c_name_clash_finder_destroy();
+		if(ret > 0 && compiler_fatal_count > fatal_count_at_start) return -1;
 		return ret > 0 ? 0 : ret;
 	}
 	if(asn1c_apply_encoding_controls_to_modules(asn)) {
@@ -503,7 +522,10 @@ asn1c_detach_streams(asn1p_expr_t *expr) {
  * Parameters: fmt/ap are the printf-style message; stackbuf/size are the
  * initial storage.  Original source: the fixer's two-pass formatter, extended
  * with a bounded retry for truncated results.  Version/date: 0.1.0,
- * 2026-12-01. Responsible party: asn1c maintainers.  Example: msg =
+ * 2026-11-30. Responsible party: asn1c maintainers.  On a conforming C
+ * library the heap allocation is the exact reported size, proportional to the
+ * message rather than capped; the 64 KiB cap bounds only the retry path.
+ * Example: msg =
  * asn1c_diag_vformat(fmt, ap, buf, sizeof(buf)).
  */
 static char *
@@ -583,13 +605,23 @@ asn1c_log(arg_t *arg, int severity, const char *fmt, ...) {
 			? arg->expr->module->source_file_name : NULL;
 		diag.line = (arg->expr && arg->expr->_lineno > 0)
 			? arg->expr->_lineno : 0;
-		diag.column = diag.line > 0 ? arg->expr->_column : 0;
+		diag.column = (diag.line > 0 && arg->expr->_column > 0)
+			? arg->expr->_column : 0;
 		diag.token = NULL;
 		diag.message = text;
 		arg->diag_cb(arg->diag_key, &diag);
 	} else if(arg->logger_cb) {
 		/* Printing also counts a FATAL, inside default_logger_cb(). */
-		arg->logger_cb(severity, "%s", text);
+		if(msg == NULL && arg->logger_cb == default_logger_cb) {
+			va_list fallback;
+			va_start(fallback, fmt);
+			default_logger_vcb(severity, fmt, fallback);
+			va_end(fallback);
+		} else {
+			arg->logger_cb(severity, "%s", text);
+		}
+	} else if(severity == 1) {
+		compiler_fatal_count++;
 	}
 
 	if(msg != NULL && msg != stackbuf)
@@ -598,8 +630,7 @@ asn1c_log(arg_t *arg, int severity, const char *fmt, ...) {
 }
 
 static void
-default_logger_cb(int _severity, const char *fmt, ...) {
-	va_list ap;
+default_logger_vcb(int _severity, const char *fmt, va_list ap) {
 	char *pfx = "";
 
 	switch(_severity) {
@@ -609,10 +640,24 @@ default_logger_cb(int _severity, const char *fmt, ...) {
 	}
 
 	fprintf(stderr, "%s", pfx);
-	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
-	va_end(ap);
 	fprintf(stderr, "\n");
+}
+
+/*
+ * Emit a legacy diagnostic with its historical prefix.
+ * Parameters: severity and fmt/ap are the logger severity and printf inputs.
+ * Returns: nothing; errors from the stdio stream are ignored. Exceptions: none.
+ * Original source: historical default logger. Version/date: 2026-11-30.
+ * Responsible party: asn1c maintainers. History: delegates to vcb for OOM
+ * fallback preservation. Example: default_logger_cb(1, "bad %s", name).
+ */
+static void
+default_logger_cb(int severity, const char *fmt, ...) {
+	va_list ap;
+	va_start(ap, fmt);
+	default_logger_vcb(severity, fmt, ap);
+	va_end(ap);
 }
 
 static void
@@ -632,6 +677,12 @@ asn1c_debug_type_naming(asn1p_t *asn, enum asn1c_flags flags,
     arg_t arg_s = {0};
     arg_t *arg = &arg_s;
 	asn1p_module_t *mod;
+	if(asn1c_compile_active) {
+		errno = EBUSY;
+		return;
+	}
+	/* Shares the name-clash finder with the compiler: one at a time. */
+	asn1c_compile_active = 1;
 
     memset(arg, 0, sizeof(*arg));
 	arg->logger_cb = default_logger_cb;
@@ -665,6 +716,7 @@ asn1c_debug_type_naming(asn1p_t *asn, enum asn1c_flags flags,
 	}
 
 	c_name_clash_finder_destroy();
+	asn1c_compile_active = 0;
 }
 
 /*

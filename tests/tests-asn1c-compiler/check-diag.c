@@ -26,6 +26,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <errno.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
 #define dup _dup
@@ -1051,10 +1052,16 @@ fix_schema(const char *text, const char *filename, enum asn1f_flags flags) {
 static const char *
 skeletons_dir(void) {
     static char path[1024];
+    char dependency[1024];
     const char *top = getenv("top_srcdir");
 
     if(top == NULL || top[0] == '\0') top = "../..";
     snprintf(path, sizeof(path), "%s/skeletons", top);
+    snprintf(dependency, sizeof(dependency), "%s/file-dependencies", path);
+    if(access(dependency, 0) != 0) {
+        snprintf(path, sizeof(path), "./skeletons");
+        if(access(path, 0) != 0) snprintf(path, sizeof(path), ".");
+    }
     return path;
 }
 
@@ -1271,6 +1278,284 @@ check_compiler_fatal_legacy(void) {
     }
     printf("PASS: no-callback name clash still fails and still prints "
            "output\n");
+    return 0;
+}
+
+typedef struct {
+    capture_t capture;
+    asn1p_t *asn;
+    const asn1c_target_options_t *opts;
+    int diag_ret;
+    int diag_errno;
+    int plain_ret;
+    int plain_errno;
+} reentry_state_t;
+
+/* State used by the naming callback reentry test. */
+typedef struct {
+    asn1p_t *asn;
+    int called;
+    int naming_errno;
+} naming_reentry_state_t;
+
+/*
+ * Capture a compiler record and attempt both compiler entry points recursively.
+ * Original source: PR #626 reentry regression helper. Version/date: 2026-11-30.
+ * Parameters: key is reentry_state_t; diag is the current compiler record.
+ * Returns: nothing. Exceptions: nested calls return EBUSY. Responsible party:
+ * asn1c maintainers. History: added with the compiler guard test. Example:
+ * passed as the callback to asn1_compile_with_target_diag().
+ */
+static void
+compiler_reentry_cb(void *key, const asn1c_diag_t *diag) {
+    reentry_state_t *state = key;
+    capture_cb(&state->capture, diag);
+    if(state->capture.count != 1) return;
+    errno = 0;
+    state->diag_ret = asn1_compile_with_target_diag(
+        state->asn, skeletons_dir(), "", A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+        0, 0, NULL, 0, state->opts, NULL, NULL);
+    state->diag_errno = errno;
+    errno = 0;
+    state->plain_ret = asn1_compile(state->asn, skeletons_dir(), "",
+                                    A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+                                    0, 0, NULL, 0);
+    state->plain_errno = errno;
+}
+
+/*
+ * Attempt naming diagnostics from an active compiler callback.
+ * Original source: PR #626 compiler guard regression helper. Version/date:
+ * 2026-11-30. Parameters: key is naming_reentry_state_t; diag is the record.
+ * Returns: nothing. Exceptions: the nested naming call returns via EBUSY.
+ * Responsible party: asn1c maintainers. History: added for guard coverage.
+ * Example: passed to asn1_compile_with_target_diag().
+ */
+static void
+compiler_naming_reentry_cb(void *key, const asn1c_diag_t *diag) {
+    naming_reentry_state_t *state = key;
+    char *names[] = {"Foo", NULL};
+
+    (void)diag;
+    if(state->called) return;
+    state->called = 1;
+    errno = 0;
+    asn1c_debug_type_naming(state->asn, 0, names);
+    state->naming_errno = errno;
+}
+
+/*
+ * Verify compiler entry points reject callback reentry and release the guard.
+ * Original source: regression coverage for the compiler global-state guard.
+ * Version/date: 2026-11-30. Parameters: none. Returns: zero on success or
+ * one on failure. Exceptions: none. Responsible party: asn1c maintainers.
+ * History: added for PR #626 hardening. Example: check_compiler_reentry().
+ */
+static int
+check_compiler_reentry(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    reentry_state_t state;
+    asn1p_t *asn;
+    char out[STDERR_MAX];
+    char err[STDERR_MAX];
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+
+    asn = fix_schema(clash_schema, "reentry.asn1", A1F_COMPOUND_NAMES);
+    if(asn == NULL) return 1;
+    memset(&state, 0, sizeof(state));
+    state.asn = asn;
+    state.opts = &opts;
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+                                        0, 0, NULL, 0, &opts,
+                                        compiler_reentry_cb, &state);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1 || state.capture.count < 1 || state.diag_ret != -1
+       || state.plain_ret != -1 || state.diag_errno != EBUSY
+       || state.plain_errno != EBUSY) {
+        fprintf(stderr, "FAIL: compiler reentry guard result is invalid\n");
+        return 1;
+    }
+    asn = fix_schema(clean_schema, "reentry-clean.asn1", A1F_NOFLAGS);
+    if(asn == NULL) return 1;
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", A1C_PRINT_COMPILED,
+                                        0, 0, NULL, 0, &opts, NULL, NULL);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != 0) {
+        fprintf(stderr, "FAIL: compiler guard was not released\n");
+        return 1;
+    }
+    printf("PASS: compiler reentry is rejected and guard is released\n");
+    return 0;
+}
+
+/*
+ * Verify a failed compiler call does not poison the next clean call.
+ * Original source: compiler global-state regression coverage. Version/date:
+ * 2026-11-30. Parameters: none. Returns: zero on success, one on failure.
+ * Exceptions: none. Responsible party: asn1c maintainers. History: added for
+ * PR #626 hardening. Example: check_compiler_failure_then_clean().
+ */
+static int
+check_compiler_failure_then_clean(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char out[STDERR_MAX], err[STDERR_MAX];
+    int saved_out, saved_err, ret;
+    FILE *tmp_out, *tmp_err;
+    asn1p_t *asn;
+
+    asn = fix_schema(clash_schema, "failed.asn1", A1F_NOFLAGS);
+    if(asn == NULL) return 1;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", 0, 0, 0,
+                                        NULL, 0, &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1 || first_of_severity(&cap, ASN1C_DIAG_ERROR) < 0) return 1;
+
+    asn = fix_schema(clean_schema, "after-failure.asn1", A1F_NOFLAGS);
+    if(asn == NULL) return 1;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", 0, 0, 0,
+                                        NULL, 0, &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != 0 || cap.count != 0) return 1;
+    printf("PASS: failed compiler call is followed by clean success\n");
+    return 0;
+}
+
+/*
+ * Verify naming diagnostics reject callback reentry.
+ * Original source: compiler guard regression test. Version/date: 2026-11-30.
+ * Parameters: none. Returns: zero on success, one on failure. Exceptions: none.
+ * Responsible party: asn1c maintainers. History: added for PR #626. Example:
+ * check_compiler_debug_naming_reentry().
+ */
+static int
+check_compiler_debug_naming_reentry(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    naming_reentry_state_t state = {0};
+    capture_t cap;
+    char out[STDERR_MAX], err[STDERR_MAX];
+    int saved_out, saved_err, ret;
+    FILE *tmp_out, *tmp_err;
+    asn1p_t *asn = fix_schema(clash_schema, "naming.asn1", A1F_COMPOUND_NAMES);
+
+    if(asn == NULL) return 1;
+    state.asn = asn;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+                                        0, 0, NULL, 0, &opts,
+                                        compiler_naming_reentry_cb, &state);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1 || !state.called || state.naming_errno != EBUSY) return 1;
+    printf("PASS: compiler naming reentry is rejected\n");
+    return 0;
+}
+
+/*
+ * Verify negative expression columns are clamped in compiler records.
+ * The external-tag schema yields "Cannot compile" records that carry the
+ * expression's line, so the column is actually reported; every expression
+ * is given a negative column and each located record must report zero.
+ * Original source: diagnostic coordinate regression test. Version/date:
+ * 2026-11-30. Parameters: none. Returns: zero on success, one on failure.
+ * Exceptions: none. Responsible party: asn1c maintainers. History: added for
+ * PR #626; uses a located record so a missing clamp is detected.
+ * Example: check_compiler_negative_column().
+ */
+static int
+check_compiler_negative_column(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char out[STDERR_MAX], err[STDERR_MAX];
+    int saved_out, saved_err, ret, i;
+    int located = 0;
+    FILE *tmp_out, *tmp_err;
+    asn1p_t *asn;
+    asn1p_module_t *mod;
+    asn1p_expr_t *expr;
+
+    if(asn1f_make_known_external_type(EXTERNAL_TAG_TYPE) != 0
+       && errno != EEXIST) {
+        fprintf(stderr, "FAIL: cannot register the known external type\n");
+        return 1;
+    }
+    asn = fix_schema(external_tag_schema, "negative-column.asn1",
+                     A1F_NOFLAGS);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the negative-column schema\n");
+        return 1;
+    }
+    /* Forge a negative column on every top-level expression. */
+    TQ_FOR(mod, &asn->modules, mod_next)
+        TQ_FOR(expr, &mod->members, next) expr->_column = -7;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED, 0, 0, NULL, 0,
+                                        &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1) {
+        fprintf(stderr, "FAIL: negative-column schema compiled (%d)\n", ret);
+        return 1;
+    }
+    /* Every record must have a non-negative column; located ones zero. */
+    for(i = 0; i < cap.count; i++) {
+        if(cap.rec[i].column < 0
+           || (cap.rec[i].line > 0 && cap.rec[i].column != 0)) {
+            fprintf(stderr, "FAIL: record %d line=%d column=%d\n", i,
+                    cap.rec[i].line, cap.rec[i].column);
+            return 1;
+        }
+        if(cap.rec[i].line > 0) located++;
+    }
+    if(located == 0) {
+        fprintf(stderr, "FAIL: no located record to check the column on\n");
+        return 1;
+    }
+    printf("PASS: negative compiler columns are clamped\n");
     return 0;
 }
 
@@ -1585,6 +1870,10 @@ main(void) {
     failures += check_compiler_success();
     failures += check_compiler_fatal_counter();
     failures += check_compiler_fatal_legacy();
+    failures += check_compiler_reentry();
+    failures += check_compiler_failure_then_clean();
+    failures += check_compiler_debug_naming_reentry();
+    failures += check_compiler_negative_column();
     failures += check_compiler_external_tag();
     failures += check_compiler_long_message();
 

@@ -259,7 +259,18 @@ int asn1_compile_with_target(asn1p_t *asn, const char *datadir,
  * A compile that fails still returns nonzero, including a FATAL that lets
  * compilation continue for debugging.  Without a callback the printed output
  * and every return value are unchanged, except that a message which cannot be
- * formatted prints the placeholder described below.
+ * formatted prints the placeholder through a caller-supplied legacy logger
+ * (the default logger reprints the original format instead).
+ *
+ * Reentry is rejected: calling a compiler entry point (asn1_compile*(),
+ * asn1c_debug_type_naming()) from this callback fails, or returns early, with
+ * errno set to EBUSY, and the outer compile continues.  Calling the parser or
+ * the fixer from a compiler callback is unsupported and undefined: they share
+ * the tree and the fixer's lookup state.  Compile a fixed tree once: naming
+ * marks persist on the tree, so recompiling it may miss name clashes.  The
+ * fixer lookups the compiler performs (asn1f_*_ex) report through the fixer's
+ * last legacy logger, not through this callback and not into this return
+ * value.  Negative coordinates are reported as zero.
  *
  * Coverage is partial by design.  Diagnostics that the code-generation stage
  * raises through the fixer's tag helpers keep the legacy stderr logger: they
