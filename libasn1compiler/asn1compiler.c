@@ -13,12 +13,26 @@
 asn_integer_native_type_e asn1c_integer_native_type = AINT_NATIVE_AUTO;
 asn_target_long_size_e asn1c_target_long_size = ASN_TARGET_LONG_AUTO;
 
+/*
+ * Diagnostic formatting sizes.  Short messages stay on the stack; longer ones
+ * use a heap buffer.  When the C library reports the needed size it is used
+ * as is; when it cannot (a truncating _vsnprintf returns -1) the retry starts
+ * at the guess and stops at the cap.
+ */
+#define ASN1C_DIAG_STACK	256
+#define ASN1C_DIAG_HEAP_GUESS	4096
+#define ASN1C_DIAG_HEAP_MAX	(64 * 1024)
+
 static void default_logger_cb(int, const char *fmt, ...);
-static int compiler_fatal_count;	/* FATAL diagnostics by default_logger_cb */
+static char *asn1c_diag_vformat(const char *fmt, va_list ap,
+                                char *stackbuf, size_t stacksize);
+/* FATAL diagnostics, counted on whichever channel receives them. */
+static int compiler_fatal_count;
 static int asn1c_compile_expr(arg_t *arg, const asn1c_ioc_table_and_objset_t *);
 static int asn1c_detach_streams(asn1p_expr_t *expr);
 static int asn1_compile_c(asn1p_t *, const char *, const char *,
-                          enum asn1c_flags, int, int, char **, int);
+                          enum asn1c_flags, int, int, char **, int,
+                          asn1c_diag_cb, void *);
 static int asn1c_validate_dispatch_arguments(asn1p_t *, const char *,
                                             const char *, int, int, char **,
                                             asn1c_target_e);
@@ -34,17 +48,21 @@ static void asn1c_mark_ioc_table_dependencies(arg_t *arg, asn1p_ioc_table_t *ioc
 /*
  * Dispatch a fixed tree to the selected complete code-generation backend.
  * Parameters: compiler inputs retain the historical asn1_compile() meanings;
- * target_options selects C or supplies Rust runtime and codec settings.
- * Returns zero on success or a negative error code; does not throw. Original
- * source: new dispatcher around the existing C compiler. Version/date: 0.1.0,
- * 2026-10-11. Responsible party: asn1c maintainers. History: C remains the
- * default. Example: asn1_compile_with_target(..., &rust_options).
+ * target_options selects C or supplies Rust runtime and codec settings; cb
+ * and key select the structured diagnostic channel. Returns zero on success
+ * or a negative error code; does not throw. Original source: new dispatcher
+ * around the existing C compiler. Version/date: 0.1.0, 2026-11-30.
+ * Responsible party: asn1c maintainers. History: C remains the default; the
+ * diagnostic pair reaches the C backend only. Example:
+ * asn1_compile_with_target_diag(..., &rust_options, NULL, NULL).
  */
 int
-asn1_compile_with_target(asn1p_t *asn, const char *datadir,
-                         const char *destdir, enum asn1c_flags flags,
-                         int argc, int optc, char **argv, int complex_threshold,
-                         const asn1c_target_options_t *target_options) {
+asn1_compile_with_target_diag(asn1p_t *asn, const char *datadir,
+                              const char *destdir, enum asn1c_flags flags,
+                              int argc, int optc, char **argv,
+                              int complex_threshold,
+                              const asn1c_target_options_t *target_options,
+                              asn1c_diag_cb cb, void *key) {
 	asn1c_target_e target = target_options ? target_options->target
 	                                       : ASN1C_TARGET_C;
 	if(target != ASN1C_TARGET_C && target != ASN1C_TARGET_RUST) {
@@ -62,13 +80,33 @@ asn1_compile_with_target(asn1p_t *asn, const char *datadir,
         return -1;
     }
 	if(target_options && target_options->target == ASN1C_TARGET_RUST) {
+		/* The Rust backend prints its own diagnostics: the pair stops here. */
 		return asn1c_rust_compile(asn, target_options->rust_runtime_dir,
 		                           destdir, target_options->rust_codecs,
 		                           !!(flags & A1C_TOLERANT_UTC_TIME),
 		                           !!(flags & A1C_STRICT_MODE));
 	}
 	return asn1_compile_c(asn, datadir, destdir, flags, argc, optc, argv,
-	                      complex_threshold);
+	                      complex_threshold, cb, key);
+}
+
+/*
+ * Preserve the historical target entry point: diagnostics are printed.
+ * Parameters: all arguments are passed unchanged to the dispatcher, with a
+ * NULL diagnostic pair. Returns zero on success or a negative error code;
+ * does not throw. Original source: the previous dispatcher body. Version/date:
+ * 0.1.0, 2026-10-11. Responsible party: asn1c maintainers. History: now a
+ * wrapper over asn1_compile_with_target_diag(). Example: existing callers are
+ * unchanged.
+ */
+int
+asn1_compile_with_target(asn1p_t *asn, const char *datadir,
+                         const char *destdir, enum asn1c_flags flags,
+                         int argc, int optc, char **argv, int complex_threshold,
+                         const asn1c_target_options_t *target_options) {
+	return asn1_compile_with_target_diag(asn, datadir, destdir, flags, argc,
+	                                     optc, argv, complex_threshold,
+	                                     target_options, NULL, NULL);
 }
 
 /*
@@ -117,16 +155,19 @@ asn1_compile(asn1p_t *asn, const char *datadir, const char *destdir,
 
 /*
  * Run the unchanged C compilation pipeline for the compatibility backend.
- * Parameters: arguments preserve the historical asn1_compile() API contract.
+ * Parameters: arguments preserve the historical asn1_compile() API contract;
+ * cb and key select the structured diagnostic channel (NULL for printing).
  * Returns zero on success or a negative error code. Original source: existing
  * C compiler implementation. Version/date: 0.1.0, 2026-10-11. Responsible
  * party: asn1c maintainers. History: extracted behind target dispatch without
- * changing C behavior. Example: called only by asn1_compile_with_target().
+ * changing C behavior; the diagnostic pair was threaded through. Example:
+ * called only by asn1_compile_with_target_diag().
  */
 static int
 asn1_compile_c(asn1p_t *asn, const char *datadir, const char *destdir,
 		 enum asn1c_flags flags, int argc, int optc, char **argv,
-		 int complex_threshold) {
+		 int complex_threshold, asn1c_diag_cb diag_cb,
+		 void *diag_key) {
 	arg_t arg_s = {0};
 	arg_t *arg = &arg_s;
 	int ret;
@@ -143,15 +184,27 @@ asn1_compile_c(asn1p_t *asn, const char *datadir, const char *destdir,
 	memset(arg, 0, sizeof(*arg));
 	arg->default_cb = asn1c_compile_expr;
 	arg->logger_cb = default_logger_cb;
+	arg->diag_cb = diag_cb;
+	arg->diag_key = diag_key;
 	arg->flags = flags;
 	arg->asn = asn;
 	arg->complex_threshold = complex_threshold;
 
 	ret = asn1c_prepare_dependencies(arg, flags);
-	if(ret) return ret > 0 ? 0 : ret;
-	if(asn1c_apply_encoding_controls_to_modules(asn)) return -1;
+	if(ret) {
+		/* The finder is global: a later compile asserts if it survives. */
+		c_name_clash_finder_destroy();
+		return ret > 0 ? 0 : ret;
+	}
+	if(asn1c_apply_encoding_controls_to_modules(asn)) {
+		c_name_clash_finder_destroy();
+		return -1;
+	}
 	ret = asn1c_compile_modules(arg, flags);
-	if(ret) return ret;
+	if(ret) {
+		c_name_clash_finder_destroy();
+		return ret;
+	}
 
 	/* Some emitters report errors through the logger while filling streams.
 	 * Only the explicit debugging mode may print the incomplete output. */
@@ -170,6 +223,7 @@ asn1_compile_c(asn1p_t *asn, const char *datadir, const char *destdir,
 			if(arg->flags & A1C_PRINT_COMPILED) {
 				/* Proceed further for better debugging. */
 			} else {
+				c_name_clash_finder_destroy();
 				return -1;
 			}
 		}
@@ -436,6 +490,111 @@ asn1c_detach_streams(asn1p_expr_t *expr) {
 	expr->data = (void *)NULL;
 
 	return 0;
+}
+
+/*
+ * Format one diagnostic message.  A short message stays in the caller's stack
+ * buffer; a longer one gets a heap buffer the caller frees.  The heap path is
+ * also the retry path where the C library cannot report the needed size:
+ * _WIN32's _vsnprintf returns -1 on truncation, so the formatter guesses a
+ * size and doubles it up to a sane cap instead of dropping the message.  It
+ * returns NULL only when nothing could be formatted (OOM, or a negative
+ * result that a buffer at the cap still cannot fix).
+ * Parameters: fmt/ap are the printf-style message; stackbuf/size are the
+ * initial storage.  Original source: the fixer's two-pass formatter, extended
+ * with a bounded retry for truncated results.  Version/date: 0.1.0,
+ * 2026-12-01. Responsible party: asn1c maintainers.  Example: msg =
+ * asn1c_diag_vformat(fmt, ap, buf, sizeof(buf)).
+ */
+static char *
+asn1c_diag_vformat(const char *fmt, va_list ap, char *stackbuf,
+                   size_t stacksize) {
+	va_list aq;
+	char *msg;
+	size_t size;
+	int n;
+
+	va_copy(aq, ap);
+	n = vsnprintf(stackbuf, stacksize, fmt, aq);
+	va_end(aq);
+	if(n >= 0 && (size_t)n < stacksize)
+		return stackbuf;
+
+	/*
+	 * A standard vsnprintf reported the needed size; _vsnprintf could not,
+	 * so start from a guess.  Either way the loop below grows the buffer.
+	 */
+	size = n >= 0 ? (size_t)n + 1 : ASN1C_DIAG_HEAP_GUESS;
+	for(;;) {
+		msg = malloc(size);
+		if(msg == NULL)
+			return NULL;
+		va_copy(aq, ap);
+		n = vsnprintf(msg, size, fmt, aq);
+		va_end(aq);
+		if(n >= 0 && (size_t)n < size)
+			return msg;
+		free(msg);
+		if(size >= ASN1C_DIAG_HEAP_MAX)
+			return NULL;
+		size *= 2;
+		if(size > ASN1C_DIAG_HEAP_MAX) size = ASN1C_DIAG_HEAP_MAX;
+	}
+}
+
+/*
+ * Emit one diagnostic.  With a structured callback installed the message
+ * becomes an asn1c_diag_t and nothing is printed; otherwise the legacy logger
+ * prints the historical text.  A message that cannot be formatted is still
+ * emitted, with the fixer's placeholder text: dropping it would hide a
+ * warning and make a checked fatal invisible.
+ *
+ * The fatal count covers both channels.  The callback branch counts here
+ * because it never reaches default_logger_cb(); the legacy branch leaves the
+ * count to default_logger_cb(), which the fixer tag helpers also call
+ * directly.  Neither FATAL is counted twice, and a FATAL that lets the
+ * compile continue for debugging still fails it.
+ *
+ * The record carries the file and line of the expression being compiled:
+ * arg->expr is the current one, and 0/NULL mean the compiler does not know.
+ * A column is reported only together with a line.  The message pointers live
+ * only for the duration of the callback.  errno is preserved: the fixer
+ * branches on it after these calls.
+ */
+void
+asn1c_log(arg_t *arg, int severity, const char *fmt, ...) {
+	char stackbuf[ASN1C_DIAG_STACK];
+	const char *text;
+	char *msg;
+	va_list ap;
+	int save_errno = errno;
+	asn1c_diag_t diag;
+
+	va_start(ap, fmt);
+	msg = asn1c_diag_vformat(fmt, ap, stackbuf, sizeof(stackbuf));
+	va_end(ap);
+	text = msg != NULL ? msg : "diagnostic formatting failed";
+
+	if(arg->diag_cb) {
+		if(severity == 1)
+			compiler_fatal_count++;
+		diag.severity = (asn1c_diag_severity)severity;
+		diag.file = (arg->expr && arg->expr->module)
+			? arg->expr->module->source_file_name : NULL;
+		diag.line = (arg->expr && arg->expr->_lineno > 0)
+			? arg->expr->_lineno : 0;
+		diag.column = diag.line > 0 ? arg->expr->_column : 0;
+		diag.token = NULL;
+		diag.message = text;
+		arg->diag_cb(arg->diag_key, &diag);
+	} else if(arg->logger_cb) {
+		/* Printing also counts a FATAL, inside default_logger_cb(). */
+		arg->logger_cb(severity, "%s", text);
+	}
+
+	if(msg != NULL && msg != stackbuf)
+		free(msg);
+	errno = save_errno;
 }
 
 static void
