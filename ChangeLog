@@ -1,4 +1,30 @@
 Changes since v1.5.3:
+	* Export the compiler's diagnostics through a keyed callback
+	  (asn1_compile_with_target_diag; asn1_compile_with_target is the
+	  NULL-callback wrapper) and convert the command-line compiler to a sink
+	  that reprints the historical prefixes byte for byte. Count FATAL
+	  diagnostics on both channels, so a compile that continues for debugging
+	  still fails with a callback installed; the six fixer tag-helper calls
+	  keep the legacy logger and are therefore printed, counted and not
+	  records. Format long messages on the heap with a bounded retry, so a
+	  truncating vsnprintf cannot drop a diagnostic, and deliver a placeholder
+	  instead of nothing when formatting still fails. Document that boundary,
+	  the encoding-control status lines, the direct save-stage lines and the
+	  Rust target. Add compiler cases to the structured-diagnostics test.
+	  Release the name-clash finder on every compile exit, so a failed compile
+	  no longer leaves global state that aborts the next compile in the same
+	  process.
+	* Harden the compiler diagnostics (follow-up to PR #626): reject
+	  re-entering a compiler entry point from a diagnostic callback with
+	  EBUSY instead of aborting or corrupting the name-clash finder; count a
+	  FATAL even when no channel is installed; fail -flist-deps style
+	  dependency listing when it raised a FATAL; report negative coordinates
+	  as zero; print the full legacy message when formatting runs out of
+	  memory. Document that a fixed tree is compiled once, that parser and
+	  fixer calls from a compiler callback are unsupported, and that fixer
+	  lookups during code generation keep the fixer's legacy logger. Add
+	  reentry, failure-then-success, debug-naming reentry and negative-column
+	  tests; check-diag now also runs from the source root.
 	* Resolve Bison conflicts in encoding controls, class fields, and actual
 	  parameters. Recognize AS explicitly in encoding controls, distinguish
 	  qualified type and value references, and retain bare NULL as a value

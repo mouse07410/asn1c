@@ -1,4 +1,4 @@
-# Parser and fixer diagnostics
+# Parser, fixer and compiler diagnostics
 
 Javier (@mr-j0nes) identified the need for structured frontend diagnostics and
 contributed the original implementations in
@@ -7,12 +7,12 @@ contributed the original implementations in
 
 ## Library callbacks
 
-Use `asn1p_parse_file_diag`, `asn1p_parse_buffer_diag`, or `asn1f_process_diag`
-to receive diagnostics from one operation. Each callback receives an opaque key
-provided by the caller and a pointer to an `asn1c_diag_t`. Copy any strings
-needed after the callback returns. The return value of the operation remains
-the way to check success and failure. Passing a null callback selects the
-default stderr behavior.
+Use `asn1p_parse_file_diag`, `asn1p_parse_buffer_diag`, `asn1f_process_diag`, or
+`asn1_compile_with_target_diag` to receive diagnostics from one operation. Each
+callback receives an opaque key provided by the caller and a pointer to an
+`asn1c_diag_t`. Copy any strings needed after the callback returns. The return
+value of the operation remains the way to check success and failure. Passing a
+null callback selects the default stderr behavior.
 
 ```c
 static void
@@ -48,8 +48,38 @@ read the next token. Synthesized expressions can have unknown coordinates,
 represented by zero. The structured fixer returns failure when it reports an
 error, including when its internal processing continues.
 
-Serialize calls to each library. Both libraries use shared state. Callbacks
-run synchronously and must return normally. Later fixer lookups use the
-legacy logger because the structured callback and key belong to one call.
-The command-line compiler uses its legacy fixer logger to preserve fatal
-accounting through the code-generation stage.
+Serialize calls to each library. They use shared state. Callbacks run
+synchronously and must return normally. Later fixer lookups use the legacy
+logger because the structured callback and key belong to one call.
+
+The command-line compiler uses one sink per channel: the parser error line,
+its fixer logger for semantic processing, and a compiler sink that reprints
+the historical `DEBUG: `, `WARNING: ` and `FATAL: ` prefixes. Its stdout,
+stderr and exit status are unchanged. Compiler capture is partial by design.
+`asn1_compile_with_target_diag` delivers one record per compiler log diagnostic
+and does not print those lines; a compile that fails still returns nonzero,
+including the FATALs that let code generation continue for debugging. The
+fatal count covers both channels: a record delivered to the callback is
+counted there, and the diagnostics the C backend hands to the fixer tag
+helpers keep the legacy logger, so they print and still fail the compile but
+are not records (for example `Tagging mode ... dangerously incompatible`).
+Encoding-control errors and their success `NOTE:` line also stay on stderr, as
+do the save stage's progress and status lines and its own errors and file
+failures (for example `Cannot compile <type> at line <n>`, the refusal to
+overwrite an existing `configure.ac` or `Makefile.am`, and a failed file
+copy). A diagnostic whose text cannot be formatted is still delivered, with
+the placeholder text `diagnostic formatting failed`, rather than silently
+dropped. For `ASN1C_TARGET_RUST` the callback is not carried: the Rust
+backend keeps printing its own diagnostics.
+
+Compiler callbacks are not reentrant: calling `asn1_compile`,
+`asn1_compile_with_target`, `asn1_compile_with_target_diag` or
+`asn1c_debug_type_naming` from a compiler callback fails (or returns early)
+with `errno` set to `EBUSY`, and the outer compile continues. Calling the
+parser (`asn1p_*`) or fixer (`asn1f_process*`) from a compiler callback is
+unsupported and its behavior is undefined, because they share the tree and the
+fixer's lookup state. Compile a fixed tree once: naming marks persist on the
+tree, so recompiling it can miss name clashes. The fixer lookups the compiler
+performs during code generation (`asn1f_*_ex`) report through the fixer's last
+legacy logger, not through this callback and not into the compiler's return
+value. Negative coordinates are reported as zero.

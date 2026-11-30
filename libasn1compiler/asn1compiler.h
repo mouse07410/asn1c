@@ -2,6 +2,7 @@
 #define	ASN1_COMPILER_H
 
 #include <asn1parser.h>
+#include <asn1c_diag.h>
 #include <stdint.h>
 
 /*
@@ -228,11 +229,73 @@ int asn1_compile(asn1p_t *asn, const char *datadir, const char *destdir, enum as
  * Version/date: 0.1.0, 2026-10-11. Responsible party: asn1c maintainers.
  * History: preserves asn1_compile() as the C compatibility entry point.
  * Example: call with target_options.target = ASN1C_TARGET_RUST.
+ *
+ * This is the historical entry point: it is asn1_compile_with_target_diag()
+ * with a NULL callback, so diagnostics print as before.
  */
 int asn1_compile_with_target(asn1p_t *asn, const char *datadir,
 	const char *destdir, enum asn1c_flags flags, int argc, int optc,
 	char **argv, int complex_threshold,
 	const asn1c_target_options_t *target_options);
+
+/*
+ * Compile a fixed ASN.1 tree for the selected complete target, reporting the
+ * C backend's diagnostics through a keyed callback.
+ *
+ * Parameters: the first eight match asn1_compile_with_target(); cb/key select
+ * the structured channel and are opaque to the compiler.
+ *
+ * With a callback installed the compiler hands it one record per LOG
+ * diagnostic and does not print those lines.  A record carries the source
+ * file and the line and column of the expression being compiled when the
+ * compiler knows them (0/NULL otherwise; a column is reported only together
+ * with a line); token is NULL.  The message is the text the stderr logger
+ * would print after its severity prefix.  Locations are advisory: messages
+ * emitted after the compile loop (the save phase) may carry the last compiled
+ * expression.  The record's pointers are valid only during the callback.  A
+ * diagnostic whose text cannot be formatted is still delivered, with the
+ * placeholder text "diagnostic formatting failed"; it is never dropped.
+ *
+ * A compile that fails still returns nonzero, including a FATAL that lets
+ * compilation continue for debugging.  Without a callback the printed output
+ * and every return value are unchanged, except that a message which cannot be
+ * formatted prints the placeholder through a caller-supplied legacy logger
+ * (the default logger reprints the original format instead).
+ *
+ * Reentry is rejected: calling a compiler entry point (asn1_compile*(),
+ * asn1c_debug_type_naming()) from this callback fails, or returns early, with
+ * errno set to EBUSY, and the outer compile continues.  Calling the parser or
+ * the fixer from a compiler callback is unsupported and undefined: they share
+ * the tree and the fixer's lookup state.  Compile a fixed tree once: naming
+ * marks persist on the tree, so recompiling it may miss name clashes.  The
+ * fixer lookups the compiler performs (asn1f_*_ex) report through the fixer's
+ * last legacy logger, not through this callback and not into this return
+ * value.  Negative coordinates are reported as zero.
+ *
+ * Coverage is partial by design.  Diagnostics that the code-generation stage
+ * raises through the fixer's tag helpers keep the legacy stderr logger: they
+ * print and still fail the compile, but they are not records.  Other lines
+ * print directly and are not records either: the encoding-control errors and
+ * their success NOTE; the C emitter's encoding-instruction applicability
+ * check and its internal consistency message; the save stage's progress and
+ * status lines and its own errors and file failures (for example "Cannot
+ * compile <type> at line <n>", the refusal to overwrite an existing
+ * configure.ac or Makefile.am, and a failed file copy); and the dispatcher's
+ * argument, target and strict-mode refusals, which run before a compiler
+ * context exists.  For ASN1C_TARGET_RUST the pair is not carried: the Rust
+ * backend keeps printing its own diagnostics.
+ *
+ * Returns zero on success and a negative value on failure. It does not throw.
+ * Original source: asn1_compile_with_target() with the diagnostic pair.
+ * Version/date: 0.1.0, 2026-11-30. Responsible party: asn1c maintainers.
+ * History: asn1_compile_with_target() is now the NULL-callback wrapper.
+ * Example: asn1_compile_with_target_diag(..., &c_options, sink, ctx).
+ */
+int asn1_compile_with_target_diag(asn1p_t *asn, const char *datadir,
+	const char *destdir, enum asn1c_flags flags, int argc, int optc,
+	char **argv, int complex_threshold,
+	const asn1c_target_options_t *target_options,
+	asn1c_diag_cb cb, void *key);
 
 void asn1c_debug_type_naming(asn1p_t *asn, enum asn1c_flags,
                              char **asn_type_names);

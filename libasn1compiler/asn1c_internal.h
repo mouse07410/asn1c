@@ -51,6 +51,13 @@ typedef struct arg_s {
 
 	void (*logger_cb)(int _severity, const char *fmt, ...);
 
+	/*
+	 * Structured diagnostic channel.  When set, diagnostics go here and
+	 * the logger above is not called, so nothing is printed twice.
+	 */
+	asn1c_diag_cb diag_cb;
+	void *diag_key;
+
 	int (*default_cb)(struct arg_s *, const struct asn1c_ioc_table_and_objset_s *opt);
 
 	struct compiler_streams *target;
@@ -69,10 +76,16 @@ typedef struct arg_s {
 
 /*
  * Logging.
+ *
+ * One diagnostic is formatted once and handed to whichever channel is
+ * installed: the structured callback, or the legacy stderr logger.  A FATAL
+ * is counted on the channel that receives it, so a FATAL that lets the
+ * compile continue still fails it.  The legacy logger counts its own FATALs
+ * because the fixer tag helpers call it directly.
  */
-#define	LOG(ll, fmt, args...)	do {			\
-		arg->logger_cb(ll, fmt, ##args);	\
-	} while(0)
+void asn1c_log(arg_t *arg, int severity, const char *fmt, ...);
+
+#define	LOG(ll, fmt, args...)	asn1c_log(arg, (ll), fmt, ##args)
 #define	DEBUG(fmt, args...)	do {		\
 		if(arg->flags & A1C_DEBUG)	\
 			LOG(-1, fmt, ##args);	\

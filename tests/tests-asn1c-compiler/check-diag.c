@@ -1,5 +1,5 @@
 /*
- * Structured parser and fixer diagnostics.
+ * Structured parser, fixer and compiler diagnostics.
  *
  * Invariant: with a diagnostic callback installed, the parser reports the
  * errors raised by yyerror() and the fixer reports its diagnostics through the
@@ -11,6 +11,12 @@
  * parser fills file, line, column and token. The fixer fills the expression's
  * available coordinates and leaves the token NULL.
  *
+ * The compiler passes its log diagnostics to the same callback and counts a
+ * FATAL on whichever channel receives it, so a compile that continues for
+ * debugging still fails.  Its capture is partial too: the tag helpers the C
+ * backend calls with the legacy logger print and fail the compile but do not
+ * produce records, and encoding-control errors stay on stderr.
+ *
  * The structured channel is callback-scoped: it must never outlive the
  * asn1f_process_diag() call that installed it, while the legacy channel may
  * persist for later lookups.
@@ -20,6 +26,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <errno.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
 #define dup _dup
@@ -35,6 +42,7 @@
 #include "asn1fix_export.h"
 #include "asn1_namespace.h"
 #include "asn1c_diag.h"
+#include "asn1compiler.h"
 
 #define MAX_RECS 64
 
@@ -162,6 +170,39 @@ static const char notice_schema[] =
     "    BinaryData OCTET STRING ::= hexadecimal\n"
     "END\n"
     "END\n";
+
+/*
+ * Two declarations that generate the same C name: Foo-PR maps to Foo_PR, which
+ * is also the presence type of Foo.  -fcompound-names cannot resolve this, so
+ * the compiler reports a FATAL and continues only for debugging: the compile
+ * must still fail.
+ */
+static const char clash_schema[] =
+    "M DEFINITIONS ::= BEGIN\n"
+    "Foo ::= INTEGER\n"
+    "Foo-PR ::= INTEGER\n"
+    "END\n";
+
+/*
+ * An "external" type under an explicit tag: the type is registered as known
+ * external, so the tag chain cannot be resolved and the fixer tag helper
+ * raises "Tagging mode ... dangerously incompatible" through the logger the
+ * C backend hands it.  That call bypasses the compiler's LOG path: the line
+ * prints and the compile fails, but it is not a record.
+ */
+static const char external_tag_schema[] =
+    "M DEFINITIONS ::= BEGIN\n"
+    "T ::= [2] EXPLICIT ExternalUnknown\n"
+    "END\n";
+
+#define EXTERNAL_TAG_TYPE "ExternalUnknown"
+
+/*
+ * An identifier comfortably longer than the compiler's 256-byte stack buffer.
+ * The "Cannot compile ..." FATAL then has to be formatted on the heap, where
+ * a truncating vsnprintf must not cost the message its tail.
+ */
+#define LONG_TYPE_LEN 400
 
 /*
  * Parser: a syntax error reaches the callback with file, line and message,
@@ -988,6 +1029,826 @@ check_diag_lifetime(void) {
     return 0;
 }
 
+/*
+ * Parse and fix a schema from memory.  A fixer warning is acceptable; an
+ * error is not, because the compiler cases need a fixed tree.
+ */
+static asn1p_t *
+fix_schema(const char *text, const char *filename, enum asn1f_flags flags) {
+    asn1p_t *asn = asn1p_parse_buffer(text, -1, filename, 1, A1P_NOFLAGS);
+
+    if(asn == NULL) return NULL;
+    if(asn1f_process(asn, flags, NULL) < 0) {
+        asn1p_delete(asn);
+        return NULL;
+    }
+    return asn;
+}
+
+/*
+ * The C asset directory this suite exports; it carries the file-dependency
+ * data, so a compile that reaches the save step does not warn about it.
+ */
+static const char *
+skeletons_dir(void) {
+    static char path[1024];
+    char dependency[1024];
+    const char *top = getenv("top_srcdir");
+
+    if(top == NULL || top[0] == '\0') top = "../..";
+    snprintf(path, sizeof(path), "%s/skeletons", top);
+    snprintf(dependency, sizeof(dependency), "%s/file-dependencies", path);
+    if(access(dependency, 0) != 0) {
+        snprintf(path, sizeof(path), "./skeletons");
+        if(access(path, 0) != 0) snprintf(path, sizeof(path), ".");
+    }
+    return path;
+}
+
+/* Compiler: a clean compile succeeds and produces no record at all. */
+static int
+check_compiler_success(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char out[STDERR_MAX];
+    char err[STDERR_MAX];
+    asn1p_t *asn;
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+
+    asn = fix_schema(clean_schema, "clean.asn1", A1F_NOFLAGS);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the clean schema\n");
+        return 1;
+    }
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    memset(&cap, 0, sizeof(cap));
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED, 0, 0, NULL, 0,
+                                        &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != 0) {
+        fprintf(stderr, "FAIL: the clean schema did not compile (%d)\n", ret);
+        return 1;
+    }
+    if(cap.count != 0) {
+        fprintf(stderr, "FAIL: a successful compile reported a record: %s\n",
+                cap.rec[0].message ? cap.rec[0].message : "(null)");
+        return 1;
+    }
+    if(err[0] != '\0') {
+        fprintf(stderr, "FAIL: a successful compile printed: %s\n", err);
+        return 1;
+    }
+    printf("PASS: successful compile has no record\n");
+    return 0;
+}
+
+/*
+ * Compiler: a FATAL that lets compilation continue for debugging
+ * (-fcompound-names with an unresolvable clash) still fails the call when a
+ * diagnostic callback is installed, and the incomplete output is still
+ * printed because the compile reached the save step.  The count that makes it
+ * fail happens on the callback path, which never reaches the stderr logger:
+ * without that increment this call would return 0.
+ */
+static int
+check_compiler_fatal_counter(void) {
+    static const char expected[] =
+        "Name clashes encountered even with -fcompound-names flag";
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char out[STDERR_MAX];
+    char err[STDERR_MAX];
+    asn1p_t *asn;
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+    int i;
+    int clash = -1;
+
+    asn = fix_schema(clash_schema, "clash.asn1", A1F_COMPOUND_NAMES);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the name-clash schema\n");
+        return 1;
+    }
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    memset(&cap, 0, sizeof(cap));
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_COMPOUND_NAMES
+                                        | A1C_PRINT_COMPILED,
+                                        0, 0, NULL, 0, &opts,
+                                        capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret == 0) {
+        fprintf(stderr,
+                "FAIL: a continuing FATAL made the compile succeed with a "
+                "diagnostic callback\n");
+        return 1;
+    }
+    if(err[0] != '\0') {
+        fprintf(stderr, "FAIL: compiler printed with a callback: %s\n", err);
+        return 1;
+    }
+    for(i = 0; i < cap.count; i++) {
+        if(cap.rec[i].severity == ASN1C_DIAG_ERROR
+           && cap.rec[i].message
+           && strcmp(cap.rec[i].message, expected) == 0) {
+            clash = i;
+            break;
+        }
+    }
+    if(clash < 0) {
+        fprintf(stderr,
+                "FAIL: the compiler reported no name-clash FATAL record\n");
+        return 1;
+    }
+    /*
+     * The clash verdict runs after the per-module loop, which has already
+     * advanced arg->expr past the last member, so its record has no location
+     * today.  Locations are advisory; a record that carries a file must carry
+     * a line.  The located case is checked in check_compiler_external_tag().
+     */
+    if(cap.rec[clash].file != NULL && cap.rec[clash].line <= 0) {
+        fprintf(stderr,
+                "FAIL: the clash verdict record has a file but no line "
+                "(%s:%d)\n",
+                cap.rec[clash].file, cap.rec[clash].line);
+        return 1;
+    }
+    if(cap.rec[clash].token != NULL) {
+        fprintf(stderr, "FAIL: the clash record carries a token\n");
+        return 1;
+    }
+    if(strstr(out, "Foo_t") == NULL) {
+        fprintf(stderr,
+                "FAIL: the compile did not reach the save step; printed "
+                "output is \"%s\"\n", out);
+        return 1;
+    }
+    printf("PASS: continuing FATAL fails the compile and still prints "
+           "output\n");
+    return 0;
+}
+
+/*
+ * Compiler: the same clash without a callback still prints its FATAL and
+ * returns nonzero, as it did before the diagnostic variant existed.
+ */
+static int
+check_compiler_fatal_legacy(void) {
+    static const char expected[] =
+        "FATAL: Name clashes encountered even with -fcompound-names flag\n";
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    char out[STDERR_MAX];
+    char err[STDERR_MAX];
+    asn1p_t *asn;
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+
+    asn = fix_schema(clash_schema, "clash.asn1", A1F_COMPOUND_NAMES);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the name-clash schema\n");
+        return 1;
+    }
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target(asn, skeletons_dir(), "",
+                                   A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+                                   0, 0, NULL, 0, &opts);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret == 0) {
+        fprintf(stderr, "FAIL: a continuing FATAL made the compile succeed\n");
+        return 1;
+    }
+    if(strstr(err, expected) == NULL) {
+        fprintf(stderr,
+                "FAIL: no-callback compiler text is \"%s\", want a line "
+                "\"%s\"\n", err, expected);
+        return 1;
+    }
+    if(strstr(out, "Foo_t") == NULL) {
+        fprintf(stderr,
+                "FAIL: the compile did not reach the save step; printed "
+                "output is \"%s\"\n", out);
+        return 1;
+    }
+    printf("PASS: no-callback name clash still fails and still prints "
+           "output\n");
+    return 0;
+}
+
+typedef struct {
+    capture_t capture;
+    asn1p_t *asn;
+    const asn1c_target_options_t *opts;
+    int diag_ret;
+    int diag_errno;
+    int plain_ret;
+    int plain_errno;
+} reentry_state_t;
+
+/* State used by the naming callback reentry test. */
+typedef struct {
+    asn1p_t *asn;
+    int called;
+    int naming_errno;
+} naming_reentry_state_t;
+
+/*
+ * Capture a compiler record and attempt both compiler entry points recursively.
+ * Original source: PR #626 reentry regression helper. Version/date: 2026-11-30.
+ * Parameters: key is reentry_state_t; diag is the current compiler record.
+ * Returns: nothing. Exceptions: nested calls return EBUSY. Responsible party:
+ * asn1c maintainers. History: added with the compiler guard test. Example:
+ * passed as the callback to asn1_compile_with_target_diag().
+ */
+static void
+compiler_reentry_cb(void *key, const asn1c_diag_t *diag) {
+    reentry_state_t *state = key;
+    capture_cb(&state->capture, diag);
+    if(state->capture.count != 1) return;
+    errno = 0;
+    state->diag_ret = asn1_compile_with_target_diag(
+        state->asn, skeletons_dir(), "", A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+        0, 0, NULL, 0, state->opts, NULL, NULL);
+    state->diag_errno = errno;
+    errno = 0;
+    state->plain_ret = asn1_compile(state->asn, skeletons_dir(), "",
+                                    A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+                                    0, 0, NULL, 0);
+    state->plain_errno = errno;
+}
+
+/*
+ * Attempt naming diagnostics from an active compiler callback.
+ * Original source: PR #626 compiler guard regression helper. Version/date:
+ * 2026-11-30. Parameters: key is naming_reentry_state_t; diag is the record.
+ * Returns: nothing. Exceptions: the nested naming call returns via EBUSY.
+ * Responsible party: asn1c maintainers. History: added for guard coverage.
+ * Example: passed to asn1_compile_with_target_diag().
+ */
+static void
+compiler_naming_reentry_cb(void *key, const asn1c_diag_t *diag) {
+    naming_reentry_state_t *state = key;
+    char *names[] = {"Foo", NULL};
+
+    (void)diag;
+    if(state->called) return;
+    state->called = 1;
+    errno = 0;
+    asn1c_debug_type_naming(state->asn, 0, names);
+    state->naming_errno = errno;
+}
+
+/*
+ * Verify compiler entry points reject callback reentry and release the guard.
+ * Original source: regression coverage for the compiler global-state guard.
+ * Version/date: 2026-11-30. Parameters: none. Returns: zero on success or
+ * one on failure. Exceptions: none. Responsible party: asn1c maintainers.
+ * History: added for PR #626 hardening. Example: check_compiler_reentry().
+ */
+static int
+check_compiler_reentry(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    reentry_state_t state;
+    asn1p_t *asn;
+    char out[STDERR_MAX];
+    char err[STDERR_MAX];
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+
+    asn = fix_schema(clash_schema, "reentry.asn1", A1F_COMPOUND_NAMES);
+    if(asn == NULL) return 1;
+    memset(&state, 0, sizeof(state));
+    state.asn = asn;
+    state.opts = &opts;
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+                                        0, 0, NULL, 0, &opts,
+                                        compiler_reentry_cb, &state);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1 || state.capture.count < 1 || state.diag_ret != -1
+       || state.plain_ret != -1 || state.diag_errno != EBUSY
+       || state.plain_errno != EBUSY) {
+        fprintf(stderr, "FAIL: compiler reentry guard result is invalid\n");
+        return 1;
+    }
+    asn = fix_schema(clean_schema, "reentry-clean.asn1", A1F_NOFLAGS);
+    if(asn == NULL) return 1;
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", A1C_PRINT_COMPILED,
+                                        0, 0, NULL, 0, &opts, NULL, NULL);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != 0) {
+        fprintf(stderr, "FAIL: compiler guard was not released\n");
+        return 1;
+    }
+    printf("PASS: compiler reentry is rejected and guard is released\n");
+    return 0;
+}
+
+/*
+ * Verify a failed compiler call does not poison the next clean call.
+ * Original source: compiler global-state regression coverage. Version/date:
+ * 2026-11-30. Parameters: none. Returns: zero on success, one on failure.
+ * Exceptions: none. Responsible party: asn1c maintainers. History: added for
+ * PR #626 hardening. Example: check_compiler_failure_then_clean().
+ */
+static int
+check_compiler_failure_then_clean(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char out[STDERR_MAX], err[STDERR_MAX];
+    int saved_out, saved_err, ret;
+    FILE *tmp_out, *tmp_err;
+    asn1p_t *asn;
+
+    asn = fix_schema(clash_schema, "failed.asn1", A1F_NOFLAGS);
+    if(asn == NULL) return 1;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", 0, 0, 0,
+                                        NULL, 0, &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1 || first_of_severity(&cap, ASN1C_DIAG_ERROR) < 0) return 1;
+
+    asn = fix_schema(clean_schema, "after-failure.asn1", A1F_NOFLAGS);
+    if(asn == NULL) return 1;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "", 0, 0, 0,
+                                        NULL, 0, &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != 0 || cap.count != 0) return 1;
+    printf("PASS: failed compiler call is followed by clean success\n");
+    return 0;
+}
+
+/*
+ * Verify naming diagnostics reject callback reentry.
+ * Original source: compiler guard regression test. Version/date: 2026-11-30.
+ * Parameters: none. Returns: zero on success, one on failure. Exceptions: none.
+ * Responsible party: asn1c maintainers. History: added for PR #626. Example:
+ * check_compiler_debug_naming_reentry().
+ */
+static int
+check_compiler_debug_naming_reentry(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    naming_reentry_state_t state = {0};
+    capture_t cap;
+    char out[STDERR_MAX], err[STDERR_MAX];
+    int saved_out, saved_err, ret;
+    FILE *tmp_out, *tmp_err;
+    asn1p_t *asn = fix_schema(clash_schema, "naming.asn1", A1F_COMPOUND_NAMES);
+
+    if(asn == NULL) return 1;
+    state.asn = asn;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0
+       || capture_start(stderr, &saved_err, &tmp_err) != 0) return 1;
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_COMPOUND_NAMES | A1C_PRINT_COMPILED,
+                                        0, 0, NULL, 0, &opts,
+                                        compiler_naming_reentry_cb, &state);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1 || !state.called || state.naming_errno != EBUSY) return 1;
+    printf("PASS: compiler naming reentry is rejected\n");
+    return 0;
+}
+
+/*
+ * Verify negative expression columns are clamped in compiler records.
+ * The external-tag schema yields "Cannot compile" records that carry the
+ * expression's line, so the column is actually reported; every expression
+ * is given a negative column and each located record must report zero.
+ * Original source: diagnostic coordinate regression test. Version/date:
+ * 2026-11-30. Parameters: none. Returns: zero on success, one on failure.
+ * Exceptions: none. Responsible party: asn1c maintainers. History: added for
+ * PR #626; uses a located record so a missing clamp is detected.
+ * Example: check_compiler_negative_column().
+ */
+static int
+check_compiler_negative_column(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char out[STDERR_MAX], err[STDERR_MAX];
+    int saved_out, saved_err, ret, i;
+    int located = 0;
+    FILE *tmp_out, *tmp_err;
+    asn1p_t *asn;
+    asn1p_module_t *mod;
+    asn1p_expr_t *expr;
+
+    if(asn1f_make_known_external_type(EXTERNAL_TAG_TYPE) != 0
+       && errno != EEXIST) {
+        fprintf(stderr, "FAIL: cannot register the known external type\n");
+        return 1;
+    }
+    asn = fix_schema(external_tag_schema, "negative-column.asn1",
+                     A1F_NOFLAGS);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the negative-column schema\n");
+        return 1;
+    }
+    /* Forge a negative column on every top-level expression. */
+    TQ_FOR(mod, &asn->modules, mod_next)
+        TQ_FOR(expr, &mod->members, next) expr->_column = -7;
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED, 0, 0, NULL, 0,
+                                        &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != -1) {
+        fprintf(stderr, "FAIL: negative-column schema compiled (%d)\n", ret);
+        return 1;
+    }
+    /* Every record must have a non-negative column; located ones zero. */
+    for(i = 0; i < cap.count; i++) {
+        if(cap.rec[i].column < 0
+           || (cap.rec[i].line > 0 && cap.rec[i].column != 0)) {
+            fprintf(stderr, "FAIL: record %d line=%d column=%d\n", i,
+                    cap.rec[i].line, cap.rec[i].column);
+            return 1;
+        }
+        if(cap.rec[i].line > 0) located++;
+    }
+    if(located == 0) {
+        fprintf(stderr, "FAIL: no located record to check the column on\n");
+        return 1;
+    }
+    printf("PASS: negative compiler columns are clamped\n");
+    return 0;
+}
+
+/*
+ * Compiler: the tag helper the C backend calls with the legacy logger raises
+ * "Tagging mode ... dangerously incompatible" for an external type under an
+ * explicit tag.  It is a stated boundary: with a callback installed the line
+ * still prints (legacy logger), the compile still fails, and no record with
+ * that text is delivered.  The compiler's own messages around it are records
+ * with a callback and print without one; the tag-helper line is the same on
+ * both runs.
+ */
+static int
+check_compiler_external_tag(void) {
+    static const char expected[] =
+        "FATAL: Tagging mode T -> " EXTERNAL_TAG_TYPE
+        " dangerously incompatible in -\n";
+    static const char own_expected[] = "FATAL: Cannot compile \"T\"";
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char with_sink[STDERR_MAX];
+    char without_sink[STDERR_MAX];
+    char out[STDERR_MAX];
+    asn1p_t *asn;
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+    int i;
+    int own_record = -1;
+
+    if(asn1f_make_known_external_type(EXTERNAL_TAG_TYPE) != 0
+       && errno != EEXIST) {
+        fprintf(stderr, "FAIL: cannot register the known external type\n");
+        return 1;
+    }
+
+    /* With a callback: the tag-helper line prints; its own lines record. */
+    asn = fix_schema(external_tag_schema, "extern-tag.asn1", A1F_NOFLAGS);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the external-tag schema\n");
+        return 1;
+    }
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    memset(&cap, 0, sizeof(cap));
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED, 0, 0, NULL, 0,
+                                        &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, with_sink, sizeof(with_sink));
+    asn1p_delete(asn);
+    if(ret == 0) {
+        fprintf(stderr,
+                "FAIL: the external-tag FATAL made the compile succeed\n");
+        return 1;
+    }
+    if(strstr(with_sink, expected) == NULL) {
+        fprintf(stderr,
+                "FAIL: the tag-helper FATAL is not printed with a callback: "
+                "\"%s\"\n", with_sink);
+        return 1;
+    }
+    if(strstr(with_sink, own_expected) != NULL) {
+        fprintf(stderr,
+                "FAIL: the compiler's own FATAL was printed with a "
+                "callback: \"%s\"\n", with_sink);
+        return 1;
+    }
+    for(i = 0; i < cap.count; i++) {
+        if(cap.rec[i].message
+           && strstr(cap.rec[i].message, "dangerously incompatible") != NULL) {
+            fprintf(stderr,
+                    "FAIL: the tag-helper FATAL became a record: %s\n",
+                    cap.rec[i].message);
+            return 1;
+        }
+        if(cap.rec[i].severity == ASN1C_DIAG_ERROR
+           && cap.rec[i].message
+           && strstr(cap.rec[i].message, "Cannot compile") != NULL)
+            own_record = i;
+    }
+    if(own_record < 0) {
+        fprintf(stderr,
+                "FAIL: the compiler delivered none of its own FATAL "
+                "records\n");
+        return 1;
+    }
+    if(cap.rec[own_record].file == NULL
+       || strcmp(cap.rec[own_record].file, "-") != 0
+       || cap.rec[own_record].line != 3) {
+        fprintf(stderr,
+                "FAIL: the compiler record has no location (%s:%d)\n",
+                cap.rec[own_record].file ? cap.rec[own_record].file : "(null)",
+                cap.rec[own_record].line);
+        return 1;
+    }
+
+    /* Without a callback: the tag-helper line is the same, it all prints. */
+    asn = fix_schema(external_tag_schema, "extern-tag.asn1", A1F_NOFLAGS);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the external-tag schema\n");
+        return 1;
+    }
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target(asn, skeletons_dir(), "",
+                                   A1C_PRINT_COMPILED, 0, 0, NULL, 0, &opts);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, without_sink,
+                 sizeof(without_sink));
+    asn1p_delete(asn);
+    if(ret == 0) {
+        fprintf(stderr,
+                "FAIL: the external-tag FATAL made the compile succeed "
+                "without a callback\n");
+        return 1;
+    }
+    if(strstr(without_sink, expected) == NULL
+       || strstr(without_sink, own_expected) == NULL) {
+        fprintf(stderr,
+                "FAIL: the no-callback run lost a FATAL: \"%s\"\n",
+                without_sink);
+        return 1;
+    }
+    printf("PASS: tag-helper FATAL prints and fails on both channels but "
+           "is not a record\n");
+    return 0;
+}
+
+/*
+ * Compiler: a diagnostic longer than the 256-byte stack buffer is formatted
+ * on the heap and keeps its whole text on both channels.  The failing type
+ * name is the part that does not fit, so a truncating formatter would lose
+ * it.  Without the heap path the record is a placeholder and the legacy line
+ * the raw format string, and the assertions below fail.
+ */
+static int
+check_compiler_long_message(void) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char long_name[LONG_TYPE_LEN + 1];
+    char needle[LONG_TYPE_LEN + 32];
+    char schema[LONG_TYPE_LEN + 128];
+    char out[STDERR_MAX];
+    char err[STDERR_MAX];
+    asn1p_t *asn;
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+    int i;
+    int record = -1;
+
+    if(asn1f_make_known_external_type(EXTERNAL_TAG_TYPE) != 0
+       && errno != EEXIST) {
+        fprintf(stderr, "FAIL: cannot register the known external type\n");
+        return 1;
+    }
+    memset(long_name, 'L', LONG_TYPE_LEN);
+    long_name[LONG_TYPE_LEN] = '\0';
+    snprintf(needle, sizeof(needle), "Cannot compile \"%s\"", long_name);
+    snprintf(schema, sizeof(schema),
+             "M DEFINITIONS ::= BEGIN\n%s ::= [2] EXPLICIT %s\nEND\n",
+             long_name, EXTERNAL_TAG_TYPE);
+    if(strlen(needle) <= 256) {
+        fprintf(stderr, "FAIL: the long-message needle is not long enough\n");
+        return 1;
+    }
+
+    /* With a callback: one record keeps the full name, nothing prints it. */
+    asn = fix_schema(schema, "long-name.asn1", A1F_NOFLAGS);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the long-name schema\n");
+        return 1;
+    }
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    memset(&cap, 0, sizeof(cap));
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED, 0, 0, NULL, 0,
+                                        &opts, capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret == 0) {
+        fprintf(stderr,
+                "FAIL: the long-name type compiled successfully\n");
+        return 1;
+    }
+    for(i = 0; i < cap.count; i++) {
+        if(cap.rec[i].severity == ASN1C_DIAG_ERROR
+           && cap.rec[i].message
+           && strstr(cap.rec[i].message, needle) != NULL) {
+            record = i;
+            break;
+        }
+    }
+    if(record < 0) {
+        fprintf(stderr,
+                "FAIL: no compiler record carries the full type name\n");
+        return 1;
+    }
+    if(strlen(cap.rec[record].message) <= 256) {
+        fprintf(stderr,
+                "FAIL: the long message is %u bytes, want more than 256\n",
+                (unsigned)strlen(cap.rec[record].message));
+        return 1;
+    }
+    if(strncmp(cap.rec[record].message, "FATAL: ", 7) == 0
+       || strstr(cap.rec[record].message, "diagnostic formatting failed")
+          != NULL) {
+        fprintf(stderr,
+                "FAIL: the long record is not the formatted message: %s\n",
+                cap.rec[record].message);
+        return 1;
+    }
+    if(strstr(err, "Cannot compile") != NULL) {
+        fprintf(stderr,
+                "FAIL: the compiler printed its long FATAL with a "
+                "callback: \"%s\"\n", err);
+        return 1;
+    }
+
+    /* Without a callback: the same full text reaches stderr. */
+    asn = fix_schema(schema, "long-name.asn1", A1F_NOFLAGS);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the long-name schema\n");
+        return 1;
+    }
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target(asn, skeletons_dir(), "",
+                                   A1C_PRINT_COMPILED, 0, 0, NULL, 0, &opts);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret == 0) {
+        fprintf(stderr,
+                "FAIL: the long-name type compiled successfully without a "
+                "callback\n");
+        return 1;
+    }
+    if(strstr(err, needle) == NULL
+       || strstr(err, "diagnostic formatting failed") != NULL) {
+        fprintf(stderr,
+                "FAIL: the no-callback run lost the long FATAL: \"%s\"\n",
+                err);
+        return 1;
+    }
+    printf("PASS: long compiler diagnostic keeps its full name on both "
+           "channels\n");
+    return 0;
+}
+
 int
 main(void) {
     int failures = 0;
@@ -1006,6 +1867,15 @@ main(void) {
     failures += check_fixer_debug_text();
     failures += check_fixer_debug_records();
     failures += check_diag_lifetime();
+    failures += check_compiler_success();
+    failures += check_compiler_fatal_counter();
+    failures += check_compiler_fatal_legacy();
+    failures += check_compiler_reentry();
+    failures += check_compiler_failure_then_clean();
+    failures += check_compiler_debug_naming_reentry();
+    failures += check_compiler_negative_column();
+    failures += check_compiler_external_tag();
+    failures += check_compiler_long_message();
 
     if(failures) {
         fprintf(stderr, "FAILED: %d check(s)\n", failures);
