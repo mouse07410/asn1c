@@ -1851,6 +1851,94 @@ check_compiler_long_message(void) {
     return 0;
 }
 
+/*
+ * Compiler: -fbless-SIZE maps a small INTEGER SIZE() to the native C long.
+ * asn1c_type_fits_long() returns FL_FITS_SIGNED from its bless-SIZE early
+ * return, so that return wins over -fwide-types: a plain INTEGER and
+ * SIZE (5) stay INTEGER_t, while SIZE (4) becomes long.  This pins both
+ * directions of that early return; the leak guard for the range it allocates
+ * is check-bless-size.c, which is linked with the suite sanitizers (this
+ * program cannot be: it leaks other, unrelated compiler state).
+ */
+static int
+check_compiler_bless_size_case(const char *body, const char *expected,
+                               const char *label) {
+    const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    capture_t cap;
+    char schema[128];
+    /* The PRINT_COMPILED stream holds whole generated files, so it does not
+     * fit the small diagnostic buffers. */
+    char out[16384];
+    char err[STDERR_MAX];
+    asn1p_t *asn;
+    int saved_out;
+    int saved_err;
+    FILE *tmp_out;
+    FILE *tmp_err;
+    int ret;
+
+    snprintf(schema, sizeof(schema),
+             "M DEFINITIONS ::= BEGIN\nT ::= %s\nEND\n", body);
+    asn = fix_schema(schema, "bless-size.asn1", A1F_EXTENDED_SizeConstraint);
+    if(asn == NULL) {
+        fprintf(stderr, "FAIL: cannot fix the %s schema\n", label);
+        return 1;
+    }
+    memset(&cap, 0, sizeof(cap));
+    if(capture_start(stdout, &saved_out, &tmp_out) != 0) {
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    if(capture_start(stderr, &saved_err, &tmp_err) != 0) {
+        capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+        fprintf(stderr, "FAIL: cannot capture the compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
+    ret = asn1_compile_with_target_diag(asn, skeletons_dir(), "",
+                                        A1C_PRINT_COMPILED
+                                        | A1C_USE_WIDE_TYPES,
+                                        0, 0, NULL, 0, &opts,
+                                        capture_cb, &cap);
+    capture_stop(stdout, saved_out, tmp_out, out, sizeof(out));
+    capture_stop(stderr, saved_err, tmp_err, err, sizeof(err));
+    asn1p_delete(asn);
+    if(ret != 0) {
+        fprintf(stderr, "FAIL: the %s schema did not compile (%d)\n",
+                label, ret);
+        return 1;
+    }
+    if(err[0] != '\0' || cap.count != 0) {
+        fprintf(stderr, "FAIL: the %s compile reported a diagnostic: %s\n",
+                label, err[0] ? err : cap.rec[0].message);
+        return 1;
+    }
+    if(strstr(out, expected) == NULL) {
+        fprintf(stderr,
+                "FAIL: the %s compile does not map to \"%s\": \"%s\"\n",
+                label, expected, out);
+        return 1;
+    }
+    printf("PASS: %s compiles as \"%s\"\n", label, expected);
+    return 0;
+}
+
+static int
+check_compiler_bless_size(void) {
+    int failures = 0;
+
+    failures += check_compiler_bless_size_case("INTEGER", "typedef INTEGER_t",
+                                               "plain INTEGER");
+    failures += check_compiler_bless_size_case("INTEGER (SIZE (4))",
+                                               "typedef long",
+                                               "blessed SIZE (4)");
+    failures += check_compiler_bless_size_case("INTEGER (SIZE (5))",
+                                               "typedef INTEGER_t",
+                                               "blessed SIZE (5)");
+    return failures;
+}
+
 int
 main(void) {
     int failures = 0;
@@ -1878,6 +1966,7 @@ main(void) {
     failures += check_compiler_negative_column();
     failures += check_compiler_external_tag();
     failures += check_compiler_long_message();
+    failures += check_compiler_bless_size();
 
     if(failures) {
         fprintf(stderr, "FAILED: %d check(s)\n", failures);

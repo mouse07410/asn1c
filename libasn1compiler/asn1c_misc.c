@@ -758,8 +758,10 @@ asn1c_type_fits_long(arg_t *arg, asn1p_expr_t *expr) {
 	if(range) {
 		if(!range->incompatible) {
 			right = range->right;
-            if(right.type == ARE_VALUE && right.value <= long_bits / 8)
+            if(right.type == ARE_VALUE && right.value <= long_bits / 8) {
+                asn1constraint_range_free(range);
 				return FL_FITS_SIGNED;
+            }
 		}
 		asn1constraint_range_free(range);
 	}
