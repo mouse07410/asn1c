@@ -15,7 +15,7 @@ dist_check_SCRIPTS += check-parser-column.sh
 TESTS_ENVIRONMENT= top_srcdir=${top_srcdir} top_builddir=${top_builddir} \
 	CC="$(CC)"
 TESTS = $(dist_check_SCRIPTS) $(check_PROGRAMS)
-CLEANFILES = .check-parsing.*.tmp check-diag.log
+CLEANFILES = .check-parsing.*.tmp check-diag.log check-bless-size.log
 
 # The structured-diagnostics test exercises the core libraries directly.
 AM_CPPFLAGS =                       \
@@ -24,9 +24,19 @@ AM_CPPFLAGS =                       \
     -I$(top_srcdir)/libasn1print    \
     -I$(top_srcdir)/libasn1compiler \
     -I$(top_srcdir)/libasn1fix
-check_PROGRAMS = check-diag
+check_PROGRAMS = check-diag check-bless-size
 check_diag_SOURCES = check-diag.c
 check_diag_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler.la \
+    $(top_builddir)/libasn1fix/libasn1fix.la \
+    $(top_builddir)/libasn1print/libasn1print.la \
+    $(top_builddir)/libasn1parser/libasn1parser.la \
+    $(top_builddir)/libasn1common/libasn1common.la -lm
+# The bless-SIZE case is a leak guard: without the suite sanitizers the
+# unchecked free passes in both directions.
+check_bless_size_SOURCES = check-bless-size.c
+check_bless_size_CFLAGS = $(AM_CFLAGS) $(TESTSUITE_CFLAGS)
+check_bless_size_LDFLAGS = $(TESTSUITE_CFLAGS)
+check_bless_size_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler.la \
     $(top_builddir)/libasn1fix/libasn1fix.la \
     $(top_builddir)/libasn1print/libasn1print.la \
     $(top_builddir)/libasn1parser/libasn1parser.la \
@@ -45,7 +55,8 @@ check-issue-586.sh.log check-no-applicable-constraints.sh.log \
 check-xer-text-bitstring.sh.log check-issue-592.sh.log \
 check-standard-module-order.sh.log check-reversed-ranges.sh.log \
 check-boundary-ranges.sh.log check-tag-debug.sh.log \
-check-external-tags.sh.log check-parser-column.sh.log check-diag.log: $(ASN1C)
+check-external-tags.sh.log check-parser-column.sh.log check-diag.log \
+check-bless-size.log: $(ASN1C)
 
 EXTRA_DIST = README $(srcdir)/*asn1* $(srcdir)/exit-status/*.asn1 \
     $(srcdir)/issue-586/OpenV1.asn1 \
@@ -55,4 +66,5 @@ EXTRA_DIST = README $(srcdir)/*asn1* $(srcdir)/exit-status/*.asn1 \
     $(srcdir)/214-xer-text-bitstring-OK.asn1 \
     $(srcdir)/check-xer-text-bitstring.c \
     $(srcdir)/check-diag.c \
+    $(srcdir)/check-bless-size.c \
     $(srcdir)/issue-592/StructTags.asn1
