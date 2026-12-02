@@ -42,10 +42,17 @@ static const char schema_fallthrough[] =
     "T ::= INTEGER (SIZE (5))\n"
     "END\n";
 
+/* Diagnostic state records unexpected compiler errors while allowing the
+ * deliberate missing-file-dependencies warning described above. */
+typedef struct {
+    int errors; /* Number of error-severity diagnostics received. */
+} diagnostic_state_t;
+
 static void
-ignore_diag(void *key, const asn1c_diag_t *diag) {
-    (void)key;
-    (void)diag;
+record_diag(void *key, const asn1c_diag_t *diag) {
+    diagnostic_state_t *state = key;
+
+    if(diag->severity == ASN1C_DIAG_ERROR) state->errors++;
 }
 
 /* Redirect stdout into a temporary file so the compile's printed type can be
@@ -56,7 +63,10 @@ capture_start(int *saved_fd, FILE **tmp) {
     int fd;
 
     if(f == NULL) return -1;
-    fflush(stdout);
+    if(fflush(stdout) != 0) {
+        fclose(f);
+        return -1;
+    }
     fd = dup(fileno(stdout));
     if(fd < 0 || dup2(fileno(f), fileno(stdout)) < 0) {
         if(fd >= 0) close(fd);
@@ -68,26 +78,36 @@ capture_start(int *saved_fd, FILE **tmp) {
     return 0;
 }
 
-static void
+/* Restore stdout and copy the captured bytes into a bounded, terminated
+ * buffer. Any stream or descriptor failure makes the test fail rather than
+ * allowing incomplete output to look like a compiler regression. */
+static int
 capture_stop(int saved_fd, FILE *tmp, char *buf, size_t size) {
     long len;
+    int failed = 0;
 
-    fflush(stdout);
-    dup2(saved_fd, fileno(stdout));
-    close(saved_fd);
+    if(size == 0) failed = 1;
+    if(fflush(stdout) != 0) failed = 1;
+    if(dup2(saved_fd, fileno(stdout)) < 0) failed = 1;
+    if(close(saved_fd) != 0) failed = 1;
     len = (fseek(tmp, 0, SEEK_END) == 0) ? ftell(tmp) : -1;
-    if(len < 0) len = 0;
-    rewind(tmp);
-    if((size_t)len >= size) len = (long)size - 1;
-    if(len > 0 && fread(buf, 1, (size_t)len, tmp) != (size_t)len)
+    if(len < 0 || (size_t)len >= size || fseek(tmp, 0, SEEK_SET) != 0) {
+        failed = 1;
         len = 0;
-    buf[len] = '\0';
-    fclose(tmp);
+    }
+    if(len > 0 && fread(buf, 1, (size_t)len, tmp) != (size_t)len) {
+        failed = 1;
+        len = 0;
+    }
+    if(size > 0) buf[len] = '\0';
+    if(fclose(tmp) != 0) failed = 1;
+    return failed ? -1 : 0;
 }
 
 static int
 compile_and_expect(const char *name, const char *text, const char *expected) {
     const asn1c_target_options_t opts = {ASN1C_TARGET_C, NULL, 0};
+    diagnostic_state_t diagnostics = {0};
     char out[16384];
     asn1p_t *asn;
     int saved;
@@ -112,12 +132,21 @@ compile_and_expect(const char *name, const char *text, const char *expected) {
     ret = asn1_compile_with_target_diag(asn, "", "",
                                         A1C_PRINT_COMPILED
                                         | A1C_USE_WIDE_TYPES,
-                                        0, 0, NULL, 0, &opts, ignore_diag,
-                                        NULL);
-    capture_stop(saved, tmp, out, sizeof(out));
+                                        0, 0, NULL, 0, &opts, record_diag,
+                                        &diagnostics);
+    if(capture_stop(saved, tmp, out, sizeof(out)) != 0) {
+        fprintf(stderr, "FAIL: cannot finish capturing compiler output\n");
+        asn1p_delete(asn);
+        return 1;
+    }
     asn1p_delete(asn);
     if(ret != 0) {
         fprintf(stderr, "FAIL: %s did not compile (%d)\n", name, ret);
+        return 1;
+    }
+    if(diagnostics.errors != 0) {
+        fprintf(stderr, "FAIL: %s reported %d compiler error(s)\n", name,
+                diagnostics.errors);
         return 1;
     }
     if(strstr(out, expected) == NULL) {
