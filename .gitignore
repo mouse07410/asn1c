@@ -79,6 +79,7 @@ stamp-h*
 /tests/tests-c-compiler/test-*
 /tests/tests-asn1c-compiler/check-diag
 /tests/tests-asn1c-compiler/check-bless-size
+/tests/tests-asn1c-compiler/check-dep-chain-leak
 
 # /tests/tests-skeletons
 /tests/tests-skeletons/check-*

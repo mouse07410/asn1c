@@ -16,6 +16,7 @@ TESTS_ENVIRONMENT= top_srcdir=${top_srcdir} top_builddir=${top_builddir} \
 	CC="$(CC)"
 TESTS = $(dist_check_SCRIPTS) $(check_PROGRAMS)
 CLEANFILES = .check-parsing.*.tmp check-diag.log check-bless-size.log
+CLEANFILES += check-dep-chain-leak.log
 
 # The structured-diagnostics test exercises the core libraries directly.
 AM_CPPFLAGS =                       \
@@ -41,6 +42,16 @@ check_bless_size_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler.la \
     $(top_builddir)/libasn1print/libasn1print.la \
     $(top_builddir)/libasn1parser/libasn1parser.la \
     $(top_builddir)/libasn1common/libasn1common.la -lm
+check_PROGRAMS += check-dep-chain-leak
+# The dependency-chain node must be freed on both owner paths.
+check_dep_chain_leak_SOURCES = check-dep-chain-leak.c
+check_dep_chain_leak_CFLAGS = $(AM_CFLAGS) $(TESTSUITE_CFLAGS)
+check_dep_chain_leak_LDFLAGS = $(TESTSUITE_CFLAGS)
+check_dep_chain_leak_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler.la \
+    $(top_builddir)/libasn1fix/libasn1fix.la \
+    $(top_builddir)/libasn1print/libasn1print.la \
+    $(top_builddir)/libasn1parser/libasn1parser.la \
+    $(top_builddir)/libasn1common/libasn1common.la -lm
 
 ASN1C = $(top_builddir)/asn1c/asn1c
 
@@ -58,6 +69,12 @@ check-boundary-ranges.sh.log check-tag-debug.sh.log \
 check-external-tags.sh.log check-parser-column.sh.log check-diag.log \
 check-bless-size.log: $(ASN1C)
 
+# Automake omits its generated recipe when a test log is named literally in a
+# single-target rule; keep the prerequisite rule and let it merge.
+check_dep_chain_leak_log = check-dep-chain-leak.log
+$(check_dep_chain_leak_log): $(ASN1C)
+$(check_compile_error_leak_log): $(ASN1C)
+
 EXTRA_DIST = README $(srcdir)/*asn1* $(srcdir)/exit-status/*.asn1 \
     $(srcdir)/issue-586/OpenV1.asn1 \
     $(srcdir)/issue-586/issue-586.c \
@@ -68,3 +85,4 @@ EXTRA_DIST = README $(srcdir)/*asn1* $(srcdir)/exit-status/*.asn1 \
     $(srcdir)/check-diag.c \
     $(srcdir)/check-bless-size.c \
     $(srcdir)/issue-592/StructTags.asn1
+EXTRA_DIST += $(srcdir)/check-dep-chain-leak.c

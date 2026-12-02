@@ -262,6 +262,7 @@ asn1c_dep_chain_free(asn1c_dep_chain *dc) {
             free(df);
         }
         free(dc->deps);
+        free(dc);
     }
 }
 
