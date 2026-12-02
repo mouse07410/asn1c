@@ -336,57 +336,88 @@ SET__uper_group(const asn_TYPE_descriptor_t *td, void *st, unsigned index,
 }
 
 /*
- * Purpose: encode or decode one addition as a PER open type.
+ * Purpose: encode one extension addition without discarding value constness.
+ * Source: X.691 extension additions and the existing SET decoder metadata.
+ * Version/date: 1.0, 2026-12-02. Inputs: td/st identify the SET value, idx
+ * selects the addition, and po receives encoded bits. Returns: 0 on success
+ * or -1 on invalid metadata or encoding failure. Errors: none are thrown.
+ * Author: asn1c maintainers. History: split from the mutating decode helper.
+ * Example: a present pointer addition is emitted as a PER open type.
+ */
+static int
+SET__uper_addition_put(const asn_TYPE_descriptor_t *td, const void *st,
+                       unsigned idx, asn_per_outp_t *po) {
+    const asn_TYPE_member_t *member = &td->elements[idx];
+    const asn_TYPE_descriptor_t *type = member->type;
+    asn_SET_member_view_t view;
+
+    if(member->flags & ATF_EXTENSION_GROUP) {
+        asn_TYPE_descriptor_t adapter;
+        const void *const *slot;
+
+        if(SET_group_adapter(td, idx, &adapter)) return -1;
+        slot = (const void *const *)((const char *)st + member->memb_offset);
+        return *slot ? uper_open_type_put(&adapter, 0, *slot, po) : -1;
+    }
+    if(member->flags & ATF_OPEN_TYPE) {
+        asn_TYPE_descriptor_t adapter = *member->type;
+        asn_TYPE_operation_t operations;
+        SET_uper_open_adapter_t metadata = {td, member};
+
+        memset(&operations, 0, sizeof(operations));
+        operations.uper_encoder = SET__uper_open_adapter;
+        adapter.op = &operations;
+        adapter.specifics = &metadata;
+        return uper_open_type_put(&adapter, 0, st, po);
+    }
+    if(SET_member_view(td, st, idx, ASN_SET_DIRECT_MEMBER, &view)) return -1;
+    if(!type || !type->op || !type->op->uper_encoder || !view.value) return -1;
+    return uper_open_type_put(type, member->encoding_constraints.per_constraints,
+                              view.value, po);
+}
+
+/*
+ * Purpose: decode one addition from a PER open type.
  * Source: X.691 extension additions. Version: 2026-10-30.
- * Inputs: td/st/idx identify storage; ctx/pd decode or po encodes.
+ * Inputs: td/st/idx identify storage; ctx/pd decode; pending holds open data.
  * Returns: 0 on success, -1 on malformed input or codec failure.
  * Errors: none. Author: asn1c maintainers. History: initial v2 support.
  * Example: an individual addition is passed to its open-type codec.
  */
 static int
 SET__uper_addition(const asn_TYPE_descriptor_t *td, void *st, unsigned idx,
-                   const asn_codec_ctx_t *ctx, asn_per_data_t *pd, asn_per_outp_t *po,
-                   ANY_t **pending) {
+                    const asn_codec_ctx_t *ctx, asn_per_data_t *pd,
+                    ANY_t **pending) {
     asn_TYPE_member_t *member = &td->elements[idx];
     const asn_TYPE_descriptor_t *type = member->type;
     asn_SET_member_view_t view;
     void *inline_value, **slot;
     int result;
-    if(member->flags & ATF_EXTENSION_GROUP) return SET__uper_group(td, st, idx, ctx, pd, po);
+    if(member->flags & ATF_EXTENSION_GROUP) {
+        return SET__uper_group(td, st, idx, ctx, pd, 0);
+    }
     if(member->flags & ATF_OPEN_TYPE) {
-        if(po) {
-            asn_TYPE_descriptor_t adapter = *member->type;
-            asn_TYPE_operation_t operations;
-            SET_uper_open_adapter_t metadata = {td, member};
-            memset(&operations, 0, sizeof(operations));
-            operations.uper_encoder = SET__uper_open_adapter;
-            adapter.op = &operations;
-            adapter.specifics = &metadata;
-            return uper_open_type_put(&adapter, 0, st, po);
-        } else {
-            asn_dec_rval_t rv = SET__uper_save_addition(ctx, pd, &pending[idx]);
-            if(rv.code == RC_OK) {
-                const asn_SET_specifics_t *specs = td->specifics;
-                ASN_SET_MKPRESENT((char *)st + specs->pres_offset, idx);
-                return 0;
-            }
-            return rv.code == RC_WMORE ? -2 : -1;
+        asn_dec_rval_t rv = SET__uper_save_addition(ctx, pd, &pending[idx]);
+        if(rv.code == RC_OK) {
+            const asn_SET_specifics_t *specs = td->specifics;
+            ASN_SET_MKPRESENT((char *)st + specs->pres_offset, idx);
+            return 0;
         }
+        return rv.code == RC_WMORE ? -2 : -1;
     }
     if(SET_member_view(td, st, idx, ASN_SET_DIRECT_MEMBER, &view)) return -1;
     if(member->flags & ATF_POINTER) slot = (void **)((char *)st + member->memb_offset);
     else { inline_value = (char *)st + member->memb_offset; slot = &inline_value; }
-    if(!type || !type->op || (po && (!type->op->uper_encoder || !*slot)) || (pd && !type->op->uper_decoder)) {
+    if(!type || !type->op || !type->op->uper_decoder) {
         return -1;
     }
-    if(po) result = uper_open_type_put(type, member->encoding_constraints.per_constraints, *slot, po);
-    else {
+    {
         asn_dec_rval_t rv = uper_open_type_get(ctx, type, member->encoding_constraints.per_constraints, slot, pd);
         result = rv.code == RC_OK ? 0 : (rv.code == RC_WMORE ? -2 : -1);
-        if(!result) {
-            const asn_SET_specifics_t *specs = (const asn_SET_specifics_t *)td->specifics;
-            ASN_SET_MKPRESENT((char *)st + specs->pres_offset, idx);
-        }
+    }
+    if(!result) {
+        const asn_SET_specifics_t *specs = (const asn_SET_specifics_t *)td->specifics;
+        ASN_SET_MKPRESENT((char *)st + specs->pres_offset, idx);
     }
     return result;
 }
@@ -416,7 +447,8 @@ SET__uper_present(const asn_TYPE_descriptor_t *td, const void *st, unsigned idx)
  * Example: two present additions produce two open types.
  */
 static int
-SET__uper_extensions_put(const asn_TYPE_descriptor_t *td, void *st, asn_per_outp_t *po) {
+SET__uper_extensions_put(const asn_TYPE_descriptor_t *td, const void *st,
+                         asn_per_outp_t *po) {
     const asn_SET_specifics_t *specs = (const asn_SET_specifics_t *)td->specifics;
     unsigned i;
     if(!specs->extension_count || uper_put_nslength(po, specs->extension_count)) return -1;
@@ -426,7 +458,9 @@ SET__uper_extensions_put(const asn_TYPE_descriptor_t *td, void *st, asn_per_outp
     }
     for(i = 0; i < specs->extension_count; i++) {
         int present = SET__uper_present(td, st, specs->extension_map[i]);
-        if(present < 0 || (present && SET__uper_addition(td, st, specs->extension_map[i], 0, 0, po, 0)))
+        if(present < 0
+           || (present && SET__uper_addition_put(td, st,
+                                                specs->extension_map[i], po)))
             return -1;
     }
     return 0;
@@ -467,7 +501,8 @@ SET__uper_extensions(const asn_TYPE_descriptor_t *td, void *st, const asn_codec_
         if(!present) continue;
         any = 1;
         if(i < specs->extension_count) {
-            result = SET__uper_addition(td, st, specs->extension_map[i], ctx, pd, 0, pending);
+            result = SET__uper_addition(td, st, specs->extension_map[i], ctx,
+                                        pd, pending);
         } else {
             asn_dec_rval_t rv = uper_open_type_skip_result(ctx, pd);
             result = rv.code == RC_OK ? 0 : (rv.code == RC_WMORE ? -2 : -1);
@@ -830,7 +865,7 @@ SET_encode_uper(const asn_TYPE_descriptor_t *td,
     if(er.encoded == -1) { FREEMEM(corder); return er; }
 
 	FREEMEM(corder);
-    if(extpresent && SET__uper_extensions(td, (void *)sptr, 0, 0, po, 0)) ASN__ENCODE_FAILED;
+    if(extpresent && SET__uper_extensions_put(td, sptr, po)) ASN__ENCODE_FAILED;
 
 	ASN__ENCODED_OK(er);
 }
