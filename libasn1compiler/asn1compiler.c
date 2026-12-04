@@ -221,6 +221,7 @@ asn1_compile_c(asn1p_t *asn, const char *datadir, const char *destdir,
 	}
 	ret = asn1c_compile_modules(arg, flags);
 	if(ret) {
+		asn1c_cleanup_streams(asn);
 		c_name_clash_finder_destroy();
 		return ret;
 	}
@@ -242,6 +243,7 @@ asn1_compile_c(asn1p_t *asn, const char *datadir, const char *destdir,
 			if(arg->flags & A1C_PRINT_COMPILED) {
 				/* Proceed further for better debugging. */
 			} else {
+				asn1c_cleanup_streams(asn);
 				c_name_clash_finder_destroy();
 				return -1;
 			}
@@ -255,8 +257,10 @@ asn1_compile_c(asn1p_t *asn, const char *datadir, const char *destdir,
 	/*
 	 * Save or print out the compiled result.
 	 */
-	if(asn1c_save_compiled_output(arg, datadir, destdir, argc, optc, argv))
+	if(asn1c_save_compiled_output(arg, datadir, destdir, argc, optc, argv)) {
+		asn1c_cleanup_streams(asn);
 		return -1;
+	}
 
 	asn1c_cleanup_streams(asn);
 
@@ -361,7 +365,11 @@ asn1c_compile_module(arg_t *arg, asn1p_module_t *module,
 			continue;
 		}
 		arg->ns = asn1_namespace_new_from_module(module, 0);
-		if(asn1c_attach_streams(arg->expr)) return -1;
+		if(asn1c_attach_streams(arg->expr)) {
+			asn1_namespace_free(arg->ns);
+			arg->ns = NULL;
+			return -1;
+		}
 		streams = arg->expr->data;
 		streams->target = OT_TYPE_DECLS;
 		arg->target = streams;
@@ -370,6 +378,8 @@ asn1c_compile_module(arg_t *arg, asn1p_module_t *module,
 			FATAL("Cannot compile \"%s\" (%x:%x) at line %d",
 				arg->expr->Identifier, arg->expr->expr_type,
 				arg->expr->meta_type, arg->expr->_lineno);
+			asn1_namespace_free(arg->ns);
+			arg->ns = NULL;
 			return ret;
 		}
 		asn1_namespace_free(arg->ns);
