@@ -595,19 +595,15 @@ asn_REAL2double(const REAL_t *st, double *dbl_value) {
  */
 int
 asn_double2REAL(REAL_t *st, double dbl_value) {
-    double test = -0.0;
-    int float_big_endian = *(const char *)&test != 0;
 	uint8_t buf[16];	/* More than enough for 8-byte dbl_value */
-	uint8_t dscr[sizeof(dbl_value)];	/* double value scratch pad */
 	/* Assertion guards: won't even compile, if unexpected double size */
 	char assertion_buffer1[9 - sizeof(dbl_value)] CC_NOTUSED;
 	char assertion_buffer2[sizeof(dbl_value) - 7] CC_NOTUSED;
 	uint8_t *ptr = buf;
-	uint8_t *mstop;		/* Last byte of mantissa */
-	unsigned int mval;	/* Value of the last byte of mantissa */
+	uint64_t mantissa;	/* Odd integer mantissa */
+	size_t mbytes;		/* Octets of the mantissa */
 	unsigned int bmsign;	/* binary mask with sign */
 	unsigned int buflen;
-	unsigned int accum;
 	int expval;
 
 	if(!st) {
@@ -658,61 +654,22 @@ asn_double2REAL(REAL_t *st, double dbl_value) {
 		return 0;
 	}
 
-	if(float_big_endian) {
-		uint8_t *s = ((uint8_t *)&dbl_value) + 1;
-		uint8_t *end = ((uint8_t *)&dbl_value) + sizeof(double);
-		uint8_t *d;
-
-		bmsign = 0x80 | ((s[-1] >> 1) & 0x40);	/* binary mask & - */
-		for(mstop = d = dscr; s < end; d++, s++) {
-			*d = *s;
-			if(*d) mstop = d;
-		}
-    } else {
-		uint8_t *s = ((uint8_t *)&dbl_value) + sizeof(dbl_value) - 2;
-		uint8_t *start = ((uint8_t *)&dbl_value);
-		uint8_t *d;
-
-		bmsign = 0x80 | ((s[1] >> 1) & 0x40);	/* binary mask & - */
-		for(mstop = d = dscr; s >= start; d++, s--) {
-			*d = *s;
-			if(*d) mstop = d;
-		}
-    }
-
-	/* Remove parts of the exponent, leave mantissa and explicit 1. */
-	dscr[0] = 0x10 | (dscr[0] & 0x0f);
-
-	/* Adjust exponent in a very unobvious way */
-	expval -= 8 * ((mstop - dscr) + 1) - 4;
-
-	/* This loop ensures DER conformance by forcing mantissa odd: 11.3.1 */
-	mval = *mstop;
-	if(mval && !(mval & 1)) {
-		int shift_count = 1;
-		int ishift;
-		uint8_t *mptr;
-
+	{
 		/*
-		 * Figure out what needs to be done to make mantissa odd.
+		 * |dbl_value| = m * 2^e with 0.5 <= m < 1, hence an exact integer
+		 * mantissa of 53 bits; this also holds for subnormal values, which
+		 * have no implicit leading 1 bit.
 		 */
-		if(!(mval & 0x0f))	/* Speed-up a little */
-			shift_count = 4;
-		while(((mval >> shift_count) & 1) == 0)
-			shift_count++;
-
-		ishift = 8 - shift_count;
-		accum = 0;
-
-		/* Go over the buffer, shifting it shift_count bits right. */
-		for(mptr = dscr; mptr <= mstop; mptr++) {
-			mval = *mptr;
-			*mptr = accum | (mval >> shift_count);
-			accum = mval << ishift;
+		int e;
+		double m = frexp(fabs(dbl_value), &e);
+		mantissa = (uint64_t)ldexp(m, 53);
+		expval = e - 53;
+		/* DER conformance: mantissa is odd, 11.3.1 */
+		while(!(mantissa & 1)) {
+			mantissa >>= 1;
+			expval++;
 		}
-
-		/* Adjust exponent appropriately. */
-		expval += shift_count;
+		bmsign = 0x80 | (signbit(dbl_value) ? 0x40 : 0);	/* binary mask & - */
 	}
 
 	if(expval < 0) {
@@ -744,9 +701,11 @@ asn_double2REAL(REAL_t *st, double dbl_value) {
 		*ptr++ = expval;
 	}
 
-	buflen = (mstop - dscr) + 1;
-	memcpy(ptr, dscr, buflen);
-	ptr += buflen;
+	/* Mantissa in the minimum number of octets, 8.5.7.5 */
+	for(mbytes = 1; mbytes < sizeof(mantissa) && (mantissa >> (8 * mbytes)); mbytes++)
+		;
+	while(mbytes--)
+		*ptr++ = (uint8_t)(mantissa >> (8 * mbytes));
 	buflen = ptr - buf;
 
 	ptr = (uint8_t *)MALLOC(buflen + 1);

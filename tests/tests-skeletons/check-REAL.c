@@ -1201,8 +1201,46 @@ check_ber_encoding() {
     }
 }
 
+/*
+ * X.690 8.5.7: the binary mantissa is odd (or zero) and the exponent uses the
+ * fewest octets, so the encoding of a value is unique (as required by DER).
+ */
+static void
+check_minimal_binary(double d, const uint8_t *expected, size_t size) {
+	REAL_t rn;
+	memset(&rn, 0, sizeof(rn));
+	fprintf(stderr, "Minimal binary encoding of %g\n", d);
+	assert(asn_double2REAL(&rn, d) == 0);
+	if(rn.size != size || memcmp(rn.buf, expected, size) != 0) {
+		size_t i;
+		fprintf(stderr, "Got:");
+		for(i = 0; i < rn.size; i++) fprintf(stderr, " %02x", rn.buf[i]);
+		fprintf(stderr, "\n");
+		assert(!"Non-minimal REAL encoding");
+	}
+	ASN_STRUCT_RESET(asn_DEF_REAL, &rn);
+}
+
+static void
+check_minimal_binary_reals(void) {
+	static const uint8_t one[] = {0x80, 0x00, 0x01};
+	static const uint8_t half[] = {0x80, 0xff, 0x01};
+	static const uint8_t three[] = {0x80, 0x00, 0x03};
+	static const uint8_t minus_six[] = {0xc0, 0x01, 0x03};
+	/* Smallest subnormal: 1 * 2^-1074 */
+	static const uint8_t min_subnormal[] = {0x81, 0xfb, 0xce, 0x01};
+
+	check_minimal_binary(1.0, one, sizeof(one));
+	check_minimal_binary(0.5, half, sizeof(half));
+	check_minimal_binary(3.0, three, sizeof(three));
+	check_minimal_binary(-6.0, minus_six, sizeof(minus_six));
+	check_minimal_binary(4.9406564584124654e-324, min_subnormal,
+	                     sizeof(min_subnormal));
+}
+
 int
 main() {
+	check_minimal_binary_reals();
     REAL_t rn;
     memset(&rn, 0, sizeof(rn));
 
