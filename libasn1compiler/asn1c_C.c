@@ -6742,8 +6742,71 @@ typedef struct {
  * Enhanced callback for circular dependency detection.
  * Checks if we've encountered the target type or created a cycle.
  */
+/*
+ * The generic parameterized type a reference with actual parameters
+ * (Type{{Set}}) is specialized from, or NULL.
+ */
+static asn1p_expr_t *
+parameterized_template(arg_t *arg, const asn1p_expr_t *expr) {
+	if(expr->expr_type != A1TC_REFERENCE || !expr->rhs_pspecs
+	   || !expr->reference || expr->reference->comp_count < 1)
+		return NULL;
+	const char *name =
+		expr->reference->components[expr->reference->comp_count - 1].name;
+	asn1p_module_t *mod;
+	TQ_FOR(mod, &(arg->asn->modules), mod_next) {
+		asn1p_expr_t *candidate;
+		TQ_FOR(candidate, &(mod->members), next) {
+			if(candidate->lhs_params && candidate->Identifier
+			   && strcmp(candidate->Identifier, name) == 0)
+				return candidate;
+		}
+	}
+	return NULL;
+}
+
+static int
+circ_detect_visit(circ_detect_ctx_t *ctx, asn1p_expr_t *expr) {
+	for(size_t i = 0; i < ctx->path_len; i++) {
+		if(ctx->path[i] == expr) return 0;
+	}
+	if(ctx->path_len >= ctx->path_capacity) {
+		ctx->path_capacity = ctx->path_capacity ? ctx->path_capacity * 2 : 16;
+		ctx->path = realloc(ctx->path, ctx->path_capacity * sizeof(asn1p_expr_t *));
+		assert(ctx->path);
+	}
+	ctx->path[ctx->path_len++] = expr;
+	return 1;
+}
+
 static int
 check_is_refer_to_enhanced(arg_t *arg, circ_detect_ctx_t *ctx) {
+	/*
+	 * All specializations of a parameterized type are emitted into the same
+	 * header, so a reference to one specialization (Type{{Set}}) pulls in the
+	 * member types of all of them. Follow every specialization, once.
+	 * Specializations of an alias such as
+	 * ProtocolIE-SingleContainer {P} ::= ProtocolIE-Field {{P}}
+	 * are references themselves and expand the aliased type in turn.
+	 */
+	asn1p_expr_t *tmpl = parameterized_template(arg, arg->expr);
+	if(tmpl) {
+		int maxret = 0;
+		if(!circ_detect_visit(ctx, tmpl)) return 0;
+		for(int i = 0; i < tmpl->specializations.pspecs_count && maxret <= 1;
+		    i++) {
+			asn1p_expr_t *clone = tmpl->specializations.pspec[i].my_clone;
+			if(!clone) continue;
+			if(clone == ctx->target)
+				return (arg->expr->marker.flags & EM_INDIRECT) ? 1 : 2;
+			arg_t spec_arg = *arg;
+			spec_arg.expr = clone;
+			int ret = check_is_refer_to_enhanced(&spec_arg, ctx);
+			if(ret > maxret) maxret = ret;
+		}
+		return maxret;
+	}
+
 	asn1p_expr_t *terminal = terminal_structable(arg, arg->expr);
 	
 	if(!terminal) return 0;
@@ -6755,56 +6818,90 @@ check_is_refer_to_enhanced(arg_t *arg, circ_detect_ctx_t *ctx) {
 		return 2; /* Direct circular dependency */
 	}
 	
-	/* Check if this terminal is already in our path (cycle detection)
-	 * If we hit a cycle without finding our target, stop this branch */
-	for(size_t i = 0; i < ctx->path_len; i++) {
-		if(ctx->path[i] == terminal) {
-			return 0; /* Cycle without reaching target */
-		}
-	}
-	
-	/* Add terminal to path and recurse through its members */
-	if(ctx->path_len >= ctx->path_capacity) {
-		ctx->path_capacity = ctx->path_capacity ? ctx->path_capacity * 2 : 16;
-		ctx->path = realloc(ctx->path, ctx->path_capacity * sizeof(asn1p_expr_t *));
-		assert(ctx->path);
-	}
-	ctx->path[ctx->path_len++] = terminal;
+	/* Already visited: its result has been accounted for */
+	if(!circ_detect_visit(ctx, terminal)) return 0;
 	
 	/* Recurse through all members of this type */
 	int maxret = 0;
 	asn1p_expr_t *memb;
 	TQ_FOR(memb, &(terminal->members), next) {
 		/* Only follow constructed type members that could create circular dependencies.
-		 * Skip: 
-		 * - Members already converted to pointers (EM_INDIRECT)
-		 * - Optional members (already break cycles through pointer indirection)
-		 * - Non-constructed types (primitive types can't create circular dependencies)
+		 * Pointer and optional members are followed too: they do not make the
+		 * structure infinite, but the header of their type is still included
+		 * (after the structure definition), so a cycle through them still
+		 * requires the type being compiled to be complete before it is used.
+		 * Skip non-constructed types (primitive types can't create circular
+		 * dependencies).
 		 */
-		if(memb->marker.flags & (EM_INDIRECT | EM_OPTIONAL)) {
-			continue;
-		}
-		
 		/* Check if this member is a constructed type reference */
 		if(memb->expr_type != A1TC_REFERENCE) {
 			continue; /* Not a type reference, skip */
+		}
+
+		/*
+		 * SEQUENCE OF/SET OF elements and members already made indirect are
+		 * included after the structure definition. With -fno-include-deps
+		 * those includes go to the .c file, so they cannot close a header
+		 * include cycle.
+		 */
+		if((arg->flags & A1C_NO_INCLUDE_DEPS)
+		   && ((terminal->expr_type == ASN_CONSTR_SEQUENCE_OF
+		        || terminal->expr_type == ASN_CONSTR_SET_OF)
+		       || (memb->marker.flags & EM_UNRECURSE))) {
+			continue;
 		}
 		
 		/* Create temporary arg for terminal lookup */
 		arg_t tmp_arg = *arg;
 		tmp_arg.expr = memb;
-		asn1p_expr_t *memb_terminal = terminal_structable(&tmp_arg, memb);
-		if(!memb_terminal || !(memb_terminal->expr_type & ASN_CONSTR_MASK)) {
-			continue; /* Not a constructed type, skip */
+		if(!parameterized_template(&tmp_arg, memb)) {
+			asn1p_expr_t *memb_terminal = terminal_structable(&tmp_arg, memb);
+			if(!memb_terminal
+			   || !(memb_terminal->expr_type & ASN_CONSTR_MASK)) {
+				continue; /* Not a constructed type, skip */
+			}
 		}
 		
 		int ret = check_is_refer_to_enhanced(&tmp_arg, ctx);
 		if(ret > maxret) maxret = ret;
 		if(maxret > 1) break; /* Found explicit circular dependency */
+
 	}
-	
-	/* Remove terminal from path before returning */
-	ctx->path_len--;
+
+	/*
+	 * Open type members (CLASS.&Type({ObjectSet}{@id})) are not plain type
+	 * references: their alternatives are the types listed in the object set,
+	 * and their headers are included like any other member's. Follow them.
+	 */
+	if(maxret <= 1 && (terminal->expr_type & ASN_CONSTR_MASK)) {
+		arg_t ioc_arg = *arg;
+		ioc_arg.expr = terminal;
+		asn1c_ioc_table_and_objset_t ioc_tao = asn1c_get_ioc_table(&ioc_arg);
+		for(size_t row = 0; ioc_tao.ioct && row < ioc_tao.ioct->rows
+		                    && maxret <= 1; row++) {
+			const asn1p_ioc_row_t *ioc_row = ioc_tao.ioct->row[row];
+			if(!ioc_row || !ioc_row->column) continue;
+			for(size_t col = 0; col < ioc_row->columns && maxret <= 1;
+			    col++) {
+				asn1p_expr_t *value = ioc_row->column[col].value;
+				if(!value
+				   || (value->meta_type != AMT_TYPE
+				       && value->meta_type != AMT_TYPEREF)) {
+					continue;
+				}
+				arg_t tmp_arg = *arg;
+				tmp_arg.expr = value;
+				int ret = check_is_refer_to_enhanced(&tmp_arg, ctx);
+				if(ret > maxret) maxret = ret;
+			}
+		}
+	}
+
+	/*
+	 * Keep the terminal in the visited list: whether the target is reachable
+	 * from it does not depend on the path taken to get here, and revisiting
+	 * makes the search exponential on specifications such as F1AP.
+	 */
 	
 	return maxret;
 }
@@ -6858,7 +6955,12 @@ expr_defined_recursively(arg_t *arg, asn1p_expr_t *expr) {
 			.target = topmost
 		};
 		
-		result = check_is_refer_to_enhanced(arg, &ctx);
+		/* Start from the member being examined, as the fast method does:
+		 * arg->expr is the type being compiled, which is the target itself
+		 * and would report every member as a direct circular dependency. */
+		arg_t memb_arg = *arg;
+		memb_arg.expr = expr;
+		result = check_is_refer_to_enhanced(&memb_arg, &ctx);
 		
 		if(ctx.path) {
 			free(ctx.path);
