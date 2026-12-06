@@ -149,7 +149,14 @@ aper_integer_get_offset(const asn_per_constraint_t *ct, asn_per_data_t *pd,
     /* Metadata may be hand-written: bound it before shifts or allocation. */
     if(bits < 0 || (size_t)bits > 8 * sizeof(*offset)) return RC_FAIL;
     if(bits > 16) return aper_integer_get_wide(ct, pd, offset);
-    if(bits >= 8 && aper_get_align(pd) < 0) return RC_FAIL;
+    /*
+     * X.691 11.5.7: a range of up to 255 values is a bit-field; only a range
+     * of 256 values (8 bits) or more is octet-aligned. This mirrors
+     * aper_integer_put_offset(), which compares the span with 255.
+     */
+    if((bits > 8 || (bits == 8 && (uintmax_t)(ct->upper_bound - ct->lower_bound) >= 255))
+       && aper_get_align(pd) < 0)
+        return RC_FAIL;
     if(bits > 8) bits = 16;
     raw = per_get_few_bits(pd, bits);
     if(raw < 0) return RC_WMORE;

@@ -113,11 +113,58 @@ check_aper_encode_constrained(int lineno, int unsigned_, long value, long lbound
 	ASN_STRUCT_FREE(asn_DEF_INTEGER, reconstructed_st);
 }
 
+/*
+ * X.691 11.5.7: a range of up to 255 values is an unaligned bit-field, a range
+ * of 256 values is one octet-aligned octet. Decode both at a 3-bit offset.
+ */
+static void
+check_aper_decode_8bit_range(int lineno, unsigned long ubound,
+                             const uint8_t *buf, long expected) {
+	INTEGER_t *st = 0;
+	struct asn_INTEGER_specifics_s specs;
+	struct asn_per_constraints_s cts;
+	asn_dec_rval_t dec_rval;
+	asn_per_data_t pd;
+	long value = -1;
+
+	printf("%d: Decoding [0..%lu] at bit offset 3\n", lineno, ubound);
+
+	memset(&specs, 0, sizeof(specs));
+	memset(&cts, 0, sizeof(cts));
+	memset(&pd, 0, sizeof(pd));
+	cts.value.flags = APC_CONSTRAINED;
+	cts.value.range_bits = 8;
+	cts.value.effective_bits = 8;
+	cts.value.lower_bound = 0;
+	cts.value.upper_bound = ubound;
+	specs.field_width = sizeof(long);
+	asn_DEF_INTEGER.specifics = &specs;
+
+	pd.buffer = buf;
+	pd.nboff = 3;
+	pd.nbits = 16;
+	dec_rval = INTEGER_decode_aper(0, &asn_DEF_INTEGER, &cts, (void **)&st,
+	                               &pd);
+	assert(dec_rval.code == RC_OK);
+	assert(asn_INTEGER2long(st, &value) == 0);
+	assert(value == expected);
+	ASN_STRUCT_FREE(asn_DEF_INTEGER, st);
+}
+
 #define	CHECK(u, v, l, r, b, nb)	\
 	check_aper_encode_constrained(__LINE__, u, v, l, r, b, nb)
 
 int
 main() {
+	{
+		/* 101 then 0xA5 as a bit-field */
+		static const uint8_t bitfield[] = {0xB4, 0xA0};
+		/* 101 and padding, then 0xA5 in the next octet */
+		static const uint8_t octet[] = {0xA0, 0xA5};
+		check_aper_decode_8bit_range(__LINE__, 254, bitfield, 0xA5);
+		check_aper_decode_8bit_range(__LINE__, 255, octet, 0xA5);
+	}
+
 	int unsigned_;
 	for(unsigned_ = 0; unsigned_ < 2; unsigned_++) {
 		int u = unsigned_;
