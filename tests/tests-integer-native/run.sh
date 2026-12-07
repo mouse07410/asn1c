@@ -13,8 +13,8 @@
 set -e
 
 here=$(cd "$(dirname "$0")" && pwd)
-ASN1C="${1:-$here/../../asn1c/asn1c}"
-SKELDIR="${2:-$here/../../skeletons}"
+ASN1C="${1:-${ASN1C:-$here/../../asn1c/asn1c}}"
+SKELDIR="${2:-${SKELDIR:-$here/../../skeletons}}"
 CC="${CC:-cc}"
 ASN1="$here/oversized-integers.asn1"
 work=$(mktemp -d)
@@ -129,7 +129,7 @@ cp "$here/test_cval.c" "$gen/"
   for f in $(ls *.c | grep -vxE 'converter-example.c|test_cval.c'); do
       $CC -I. -c "$f" -o "${f%.c}.o" 2>/dev/null || echo "compile failed: $f"
   done
-  $CC -I. test_cval.c *.o -o test_cval
+  $CC -I. test_cval.c *.o -lm -o test_cval
 )
 "$gen/test_cval" || fail=1
 echo
@@ -201,7 +201,7 @@ run_issue590_mode() {  # $1=integer-native-type mode
                 exit 1
             fi
         done &&
-        $CC -I. test_issue590.c *.o -o test_issue590 ); then
+        $CC -I. test_issue590.c *.o -lm -o test_issue590 ); then
         echo "FAIL: issue #590 generated sources did not compile and link in $mode mode"
         fail=1
         return

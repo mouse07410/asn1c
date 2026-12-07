@@ -3,6 +3,7 @@
 SUBDIRS = \
     tests-asn1c-compiler    \
     tests-skeletons         \
+    tests-integer-native    \
     tests-rust-compiler     \
     tests-asn1c-smoke       \
     tests-c-compiler        \
@@ -12,4 +13,3 @@ SUBDIRS = \
     f1ap-regression  
 
 EXTRA_DIST = README
-

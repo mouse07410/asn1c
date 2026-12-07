@@ -8,9 +8,11 @@ the default `auto` storage policy.
 
 ## Running
 
-After building asn1c in-tree:
+The suite runs as part of `make check` and is included in distribution
+archives. To run it separately after building asn1c in-tree:
 
 ```sh
+cd tests/tests-integer-native
 ./run.sh                       # uses ../../asn1c/asn1c and ../../skeletons
 ./run.sh /path/to/asn1c /path/to/skeletons
 ```
