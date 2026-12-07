@@ -681,6 +681,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
 	
 	fp_c = asn1c_open_file(destdir, filename, ".c", &tmpname_c);
     if(fp_c == NULL) {
+        free(filename);
         return -1;
     }
     fp_h = asn1c_open_file(destdir, filename, ".h", &tmpname_h);
@@ -688,6 +689,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
         unlink(tmpname_c);
         free(tmpname_c);
         fclose(fp_c);
+        free(filename);
         return -1;
     }
 
@@ -761,6 +763,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
 			perror(tmpname_c);
 			free(tmpname_c);
 			free(tmpname_h);
+			free(filename);
 			return -1;
 		}
 	}
@@ -775,6 +778,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
 			perror(tmpname_h);
 			free(tmpname_c);
 			free(tmpname_h);
+			free(filename);
 			return -1;
 		}
 	}
