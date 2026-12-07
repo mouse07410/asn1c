@@ -191,12 +191,12 @@ int SET_group_clear_wire_context(const asn_TYPE_descriptor_t *td, void *st);
 
 /*
  * Figure out whether the SET member indicated by PR_x has already been decoded.
- * It is very simple bitfield test, despite its visual complexity.
+ * It is a read-only bitfield test, including for const SET values.
  */
 #define	ASN_SET_ISPRESENT(set_ptr, PR_x)				\
 	ASN_SET_ISPRESENT2(&((set_ptr)->_presence_map), PR_x)
 #define	ASN_SET_ISPRESENT2(map_ptr, PR_x)				\
-	(((unsigned int *)(map_ptr))					\
+	(((const unsigned int *)(map_ptr))				\
 		[(PR_x)	/ (8 * sizeof(unsigned int))]			\
 		& (1u << ((8 * sizeof(unsigned int)) - 1			\
 		- ((PR_x) % (8 * sizeof(unsigned int))))))

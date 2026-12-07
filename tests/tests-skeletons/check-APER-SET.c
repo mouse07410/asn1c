@@ -1211,8 +1211,29 @@ SET_test_all_member_constraints(void) {
     assert(SET_constraint(&descriptor, &value, 0, 0) != 0);
 }
 
+/*
+ * Purpose: verify read-only presence checks across a word boundary.
+ * Source: ASN_SET_ISPRESENT2 presence-map contract.
+ * Version/date: 1.0, 2026-12-07. Inputs: none. Returns: nothing.
+ * Errors: Assertions abort on failure. Exceptions: none.
+ * Author: asn1c maintainers. History: added for const-correct presence reads.
+ * Example: a const map with only its first bit set has an absent second bit.
+ */
+static void
+SET_test_const_presence_map(void) {
+    const unsigned int map[] = {1u << (8 * sizeof(unsigned int) - 1), 1u};
+    const size_t word_bits = 8 * sizeof(unsigned int);
+
+    /* Read present and absent bits in each of two consecutive words. */
+    assert(ASN_SET_ISPRESENT2(map, 0));
+    assert(!ASN_SET_ISPRESENT2(map, 1));
+    assert(!ASN_SET_ISPRESENT2(map, word_bits));
+    assert(ASN_SET_ISPRESENT2(map, 2 * word_bits - 1));
+}
+
 int
 main(void) {
+    SET_test_const_presence_map();
     SET_test_all_member_constraints();
     SET_oer_test_empty_null_input();
     SET_uper_test_missing_open_selector();

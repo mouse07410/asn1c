@@ -697,7 +697,7 @@ SET_aper_roots_populated(const asn_TYPE_descriptor_t *td, const void *st,
                sizeof(mandatory));
         mandatory = sys_ntohl(mandatory);
         if((mandatory & (1u << (word_bits - 1 - (index % word_bits))))
-        && !ASN_SET_ISPRESENT2((char *)st + specs->pres_offset, index))
+        && !ASN_SET_ISPRESENT2((const char *)st + specs->pres_offset, index))
             return 0;
     }
     return 1;
