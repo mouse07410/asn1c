@@ -82,6 +82,7 @@ stamp-h*
 /tests/tests-asn1c-compiler/check-dep-chain-leak
 /tests/tests-asn1c-compiler/check-compile-error-leak
 /tests/tests-asn1c-compiler/check-pdu-collection-leak
+/tests/tests-asn1c-compiler/check-save-deps-leak
 
 # /tests/tests-skeletons
 /tests/tests-skeletons/check-*

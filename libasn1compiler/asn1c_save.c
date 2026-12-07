@@ -195,6 +195,7 @@ asn1c__save_library_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
             if(asn1c_copy_over(arg, destdir, dstpath, where) == -1) {
                 safe_fprintf(mkf, ">>>ABORTED<<<");
 				fclose(mkf);
+                asn1c_dep_chain_free(dlist);
 				return -1;
 			}
 
@@ -255,6 +256,7 @@ asn1c__save_example_mk_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
     mkf = asn1c_open_file(destdir, makefile_name, "", 0);
     if(mkf == NULL) {
         perror(makefile_name);
+        asn1c_dep_chain_free(dlist);
         return -1;
     }
     
@@ -322,6 +324,7 @@ asn1c__save_example_mk_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
             if(asn1c_copy_over(arg, destdir, dstpath, "implicit") == -1) {
                 safe_fprintf(mkf, ">>>ABORTED<<<");
                 fclose(mkf);
+                asn1c_dep_chain_free(dlist);
                 return -1;
 			}
             safe_fprintf(mkf, "\\\n\t%s%s", destdir, dlist->deps[i]->filename);
@@ -332,6 +335,7 @@ asn1c__save_example_mk_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
     if(need_to_generate_pdu_collection(arg)) {
         safe_fprintf(mkf, "\\\n\t%spdu_collection.c", destdir);
         if(generate_pdu_collection_file(arg, destdir)) {
+            fclose(mkf);
             return -1;
         }
     }
@@ -381,6 +385,7 @@ asn1c__save_example_am_makefile(arg_t *arg, const asn1c_dep_chainset *deps, cons
 	/* Generate example.am snippet */
 	mkf = asn1c_open_file(destdir, makefile_name, "", 0);
 	if(mkf == NULL) {
+		asn1c_dep_chain_free(dlist);
 		return -1;
 	}
 	safe_fprintf(mkf,
@@ -413,6 +418,7 @@ asn1c__save_example_am_makefile(arg_t *arg, const asn1c_dep_chainset *deps, cons
 			if(asn1c_copy_over(arg, destdir, dstpath, "implicit") == -1) {
 				safe_fprintf(mkf, ">>>ABORTED<<<");
 				fclose(mkf);
+				asn1c_dep_chain_free(dlist);
 				return -1;
 			}
 			safe_fprintf(mkf, "\\\n\t%s%s", destdir, dlist->deps[i]->filename);
@@ -422,8 +428,10 @@ asn1c__save_example_am_makefile(arg_t *arg, const asn1c_dep_chainset *deps, cons
 
 	if(need_to_generate_pdu_collection(arg)) {
 		safe_fprintf(mkf, "\\\n\t%spdu_collection.c", destdir);
-		if(generate_pdu_collection_file(arg, destdir))
+		if(generate_pdu_collection_file(arg, destdir)) {
+			fclose(mkf);
 			return -1;
+		}
 	}
 
 	safe_fprintf(mkf,
