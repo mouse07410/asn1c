@@ -47,7 +47,7 @@ release_value(asn_TYPE_descriptor_t *td, void *value) {
  * Version/date: 1.0, 2026-11-01.
  * Inputs: td selects the record; expected and actual are decoded/source values.
  * Returns: one for semantic equality, zero for a mismatch.
- * Errors: missing imported child or comparison callback returns zero.
+ * Errors: a missing comparison callback returns zero.
  * Responsible party: asn1c maintainers. History: packed imported SET parity.
  * Example: an absent DEFAULT count is equal to a present value of 2.
  */
@@ -58,10 +58,10 @@ values_equal(asn_TYPE_descriptor_t *td, const void *expected, const void *actual
         const ImportedParent_t *right = actual;
         long left_count = left->count ? *left->count : 2;
         long right_count = right->count ? *right->count : 2;
-        if(!descriptor_ready(&asn_DEF_RemoteLeaf)
-           || !left->child || !right->child) return 0;
+        /* The required child is embedded in each generated parent value. */
+        if(!descriptor_ready(&asn_DEF_RemoteLeaf)) return 0;
         return asn_DEF_RemoteLeaf.op->compare_struct(
-                   &asn_DEF_RemoteLeaf, left->child, right->child) == 0
+                   &asn_DEF_RemoteLeaf, &left->child, &right->child) == 0
             && (left->enabled != 0) == (right->enabled != 0)
             && left_count == right_count;
     }
@@ -333,14 +333,15 @@ check_imported_child(void) {
         0x31, 0x80, 0xa4, 0x80, 0x31, 0x80, 0x80, 1, 0xff, 0x81, 1, 0,
         0xa2, 0x80, 1, 1, 0xff, 0, 0, 0x83, 1, 0, 0, 0, 0, 0, 0, 0
     };
-    RemoteLeaf_t child = {.first = 1, .third = 1};
     long count = 2;
-    ImportedParent_t value = {.child = &child, .count = &count};
+    ImportedParent_t value = {
+        .child = {.first = 1, .third = 1}, .count = &count,
+    };
     /* Mark required leaves; parent DEFAULT fields stay absent in both values. */
-    ASN_SET_MKPRESENT(child._presence_map, RemoteLeaf_PR_first);
-    ASN_SET_MKPRESENT(child._presence_map, RemoteLeaf_PR_second);
-    ASN_SET_MKPRESENT(child._presence_map, RemoteLeaf_PR_third);
-    ASN_SET_MKPRESENT(child._presence_map, RemoteLeaf_PR_fourth);
+    ASN_SET_MKPRESENT(value.child._presence_map, RemoteLeaf_PR_first);
+    ASN_SET_MKPRESENT(value.child._presence_map, RemoteLeaf_PR_second);
+    ASN_SET_MKPRESENT(value.child._presence_map, RemoteLeaf_PR_third);
+    ASN_SET_MKPRESENT(value.child._presence_map, RemoteLeaf_PR_fourth);
     ASN_SET_MKPRESENT(value._presence_map, ImportedParent_PR_child);
     return check_vectors(&asn_DEF_ImportedParent, &value, der, sizeof(der), cer, sizeof(cer));
 }

@@ -56,14 +56,14 @@ check_twelve_field_boundary(void) {
     };
     RemoteFive_t remote = {.one = 1, .two = 2, .three = 3, .four = 4, .five = 5};
     LocalFive_t local = {.one = 5, .two = 4, .three = 3, .four = 2, .five = 1};
-    Work12Packet_t value = {.remote = &remote, .local = &local};
+    Work12Packet_t value = {.remote = remote, .local = local};
 
     /* Mark every local SET leaf present before comparing semantic decodes. */
-    ASN_SET_MKPRESENT(local._presence_map, LocalFive_PR_one);
-    ASN_SET_MKPRESENT(local._presence_map, LocalFive_PR_two);
-    ASN_SET_MKPRESENT(local._presence_map, LocalFive_PR_three);
-    ASN_SET_MKPRESENT(local._presence_map, LocalFive_PR_four);
-    ASN_SET_MKPRESENT(local._presence_map, LocalFive_PR_five);
+    ASN_SET_MKPRESENT(value.local._presence_map, LocalFive_PR_one);
+    ASN_SET_MKPRESENT(value.local._presence_map, LocalFive_PR_two);
+    ASN_SET_MKPRESENT(value.local._presence_map, LocalFive_PR_three);
+    ASN_SET_MKPRESENT(value.local._presence_map, LocalFive_PR_four);
+    ASN_SET_MKPRESENT(value.local._presence_map, LocalFive_PR_five);
     return check_encoding(&asn_DEF_Work12Packet, &value, der, sizeof(der), 0)
         || check_encoding(&asn_DEF_Work12Packet, &value, cer, sizeof(cer), 1)
         || check_decoding(&asn_DEF_Work12Packet, &value, der, sizeof(der), 0)
@@ -211,9 +211,8 @@ check_cer_rejects(asn_TYPE_descriptor_t *td, const uint8_t *wire, size_t size) {
  */
 static int
 set_pair_value_matches(const SetPair_t *value) {
-    return value && value->imported && value->imported->number == 2
-        && value->imported->flag && value->local && value->local->number == 3
-        && value->local->flag;
+    return value && value->imported.number == 2 && value->imported.flag
+        && value->local.number == 3 && value->local.flag;
 }
 
 /* Confirm BER accepts reversed parent and child SET members but CER rejects them.
@@ -283,9 +282,10 @@ check_optional_absence(void) {
     second = ber_decode(NULL, &asn_DEF_OptionalOrder, (void **)&set,
                         child_absent, sizeof(child_absent));
     failed = first.code != RC_OK || first.consumed != sizeof(leaf_absent)
-        || !sequence || !sequence->imported || sequence->imported->flag
+        || !sequence || sequence->imported.flag
         || second.code != RC_OK || second.consumed != sizeof(child_absent) || !set
-        || set->explicitChild || !set->marker || !set->implicitChild;
+        || set->explicitChild || !set->marker || set->implicitChild.number != 2
+        || !set->implicitChild.flag || !*set->implicitChild.flag;
     release_value(&asn_DEF_SeqPair, sequence);
     release_value(&asn_DEF_OptionalOrder, set);
     return failed;
@@ -357,21 +357,21 @@ main(void) {
     LocalSet_t local_set = {.number = 3, .flag = 1};
     LocalPairSeq_t local_sequence = {.number = 3, .flag = 1};
     NonemptyRemoteSet_t remote_set = {.number = 2, .flag = 1};
-    SeqPair_t sequence_pair = {.imported = &remote, .local = &local_set};
-    SetPair_t set_pair = {.imported = &remote_set, .local = &local_sequence};
-    RepeatedPair_t repeated = {.implicitChild = &remote, .explicitChild = &remote};
-    OptionalOrder_t optional = {.marker = 1, .implicitChild = &remote};
-    OptionalOrder_t optional_present = {.marker = 1, .implicitChild = &remote};
+    SeqPair_t sequence_pair = {.imported = remote, .local = local_set};
+    SetPair_t set_pair = {.imported = remote_set, .local = local_sequence};
+    RepeatedPair_t repeated = {.implicitChild = remote, .explicitChild = remote};
+    OptionalOrder_t optional = {.marker = 1, .implicitChild = remote};
+    OptionalOrder_t optional_present = {.marker = 1, .implicitChild = remote};
     EmptyRemoteSeq_t empty_child = {0};
-    EmptyPair_t empty = {.child = &empty_child};
+    EmptyPair_t empty = {.child = empty_child};
     NonemptyRemoteSet_t nested_set = {.number = 2, .flag = 1};
-    NonemptySetPair_t set_child = {.child = &nested_set};
+    NonemptySetPair_t set_child = {.child = nested_set};
     int failed = 0;
     optional_present.explicitChild = &remote;
-    ASN_SET_MKPRESENT(local_set._presence_map, LocalSet_PR_number);
-    ASN_SET_MKPRESENT(local_set._presence_map, LocalSet_PR_flag);
-    ASN_SET_MKPRESENT(remote_set._presence_map, NonemptyRemoteSet_PR_number);
-    ASN_SET_MKPRESENT(remote_set._presence_map, NonemptyRemoteSet_PR_flag);
+    ASN_SET_MKPRESENT(sequence_pair.local._presence_map, LocalSet_PR_number);
+    ASN_SET_MKPRESENT(sequence_pair.local._presence_map, LocalSet_PR_flag);
+    ASN_SET_MKPRESENT(set_pair.imported._presence_map, NonemptyRemoteSet_PR_number);
+    ASN_SET_MKPRESENT(set_pair.imported._presence_map, NonemptyRemoteSet_PR_flag);
     ASN_SET_MKPRESENT(set_pair._presence_map, SetPair_PR_imported);
     ASN_SET_MKPRESENT(set_pair._presence_map, SetPair_PR_local);
     ASN_SET_MKPRESENT(optional._presence_map, OptionalOrder_PR_marker);
@@ -379,8 +379,8 @@ main(void) {
     ASN_SET_MKPRESENT(optional_present._presence_map, OptionalOrder_PR_marker);
     ASN_SET_MKPRESENT(optional_present._presence_map, OptionalOrder_PR_implicitChild);
     ASN_SET_MKPRESENT(optional_present._presence_map, OptionalOrder_PR_explicitChild);
-    ASN_SET_MKPRESENT(nested_set._presence_map, NonemptyRemoteSet_PR_number);
-    ASN_SET_MKPRESENT(nested_set._presence_map, NonemptyRemoteSet_PR_flag);
+    ASN_SET_MKPRESENT(set_child.child._presence_map, NonemptyRemoteSet_PR_number);
+    ASN_SET_MKPRESENT(set_child.child._presence_map, NonemptyRemoteSet_PR_flag);
     failed |= check_vectors(&asn_DEF_SeqPair, &sequence_pair,
                             seq_der, sizeof(seq_der), seq_cer, sizeof(seq_cer));
     failed |= check_vectors(&asn_DEF_SetPair, &set_pair,
