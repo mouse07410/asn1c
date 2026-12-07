@@ -18,6 +18,7 @@ TESTS = $(dist_check_SCRIPTS) $(check_PROGRAMS)
 CLEANFILES = .check-parsing.*.tmp check-diag.log check-bless-size.log
 CLEANFILES += check-dep-chain-leak.log
 CLEANFILES += check-compile-error-leak.log
+CLEANFILES += check-pdu-collection-leak.log
 
 # The structured-diagnostics test exercises the core libraries directly.
 AM_CPPFLAGS =                       \
@@ -63,6 +64,16 @@ check_compile_error_leak_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler
     $(top_builddir)/libasn1print/libasn1print.la \
     $(top_builddir)/libasn1parser/libasn1parser.la \
     $(top_builddir)/libasn1common/libasn1common.la -lm
+check_PROGRAMS += check-pdu-collection-leak
+# The PDU-collection buffer must be freed on every exit.
+check_pdu_collection_leak_SOURCES = check-pdu-collection-leak.c
+check_pdu_collection_leak_CFLAGS = $(AM_CFLAGS) $(TESTSUITE_CFLAGS)
+check_pdu_collection_leak_LDFLAGS = $(TESTSUITE_CFLAGS)
+check_pdu_collection_leak_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler.la \
+    $(top_builddir)/libasn1fix/libasn1fix.la \
+    $(top_builddir)/libasn1print/libasn1print.la \
+    $(top_builddir)/libasn1parser/libasn1parser.la \
+    $(top_builddir)/libasn1common/libasn1common.la -lm
 
 ASN1C = $(top_builddir)/asn1c/asn1c
 
@@ -86,6 +97,8 @@ check_dep_chain_leak_log = check-dep-chain-leak.log
 $(check_dep_chain_leak_log): $(ASN1C)
 check_compile_error_leak_log = check-compile-error-leak.log
 $(check_compile_error_leak_log): $(ASN1C)
+check_pdu_collection_leak_log = check-pdu-collection-leak.log
+$(check_pdu_collection_leak_log): $(ASN1C)
 
 EXTRA_DIST = README $(srcdir)/*asn1* $(srcdir)/exit-status/*.asn1 \
     $(srcdir)/issue-586/OpenV1.asn1 \
@@ -99,3 +112,4 @@ EXTRA_DIST = README $(srcdir)/*asn1* $(srcdir)/exit-status/*.asn1 \
     $(srcdir)/issue-592/StructTags.asn1
 EXTRA_DIST += $(srcdir)/check-dep-chain-leak.c
 EXTRA_DIST += $(srcdir)/check-compile-error-leak.c
+EXTRA_DIST += $(srcdir)/check-pdu-collection-leak.c

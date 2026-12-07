@@ -932,6 +932,7 @@ generate_pdu_collection_file(arg_t *arg, const char *destdir) {
     FILE *fp = asn1c_open_file(destdir, "pdu_collection", ".c", 0);
 	if(fp == NULL) {
 		perror("pdu_collection.c");
+		abuf_free(buf);
 		return -1;
 	}
     safe_fwrite(buf->buffer, buf->length, 1, fp);
@@ -947,6 +948,7 @@ generate_pdu_collection_file(arg_t *arg, const char *destdir) {
 	    "      See pdu_collection.c for the complete list of available PDU types.\n",
 	    (prefix && prefix[0]) ? prefix : "");
 	
+    abuf_free(buf);
     return 0;
 }
 
