@@ -26,6 +26,10 @@
  * The program is linked with the suite sanitizer flags.
  */
 #define _XOPEN_SOURCE 700
+/* Darwin exposes mkdtemp through its extended POSIX declarations. */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

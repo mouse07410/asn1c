@@ -1309,8 +1309,15 @@ generate_constant_file(arg_t *arg, const char *destdir) {
             abuf_free(buf);
             return -1;
         }
-        safe_fwrite(buf->buffer, buf->length, 1, fp);
-        fclose(fp);
+        /* A buffered write can fail either here or when fclose flushes it. */
+        size_t written = fwrite(buf->buffer, 1, buf->length, fp);
+        int close_result = fclose(fp);
+        if(written != buf->length || close_result == EOF) {
+            fprintf(stderr, "Cannot write %s.h\n", filename);
+            free(filename);
+            abuf_free(buf);
+            return -1;
+        }
     }
     safe_fprintf(stderr, "Generated %s.h\n", filename);
     free(filename);
