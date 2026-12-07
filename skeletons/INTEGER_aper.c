@@ -53,14 +53,50 @@ aper_log2_ceil_size(size_t v) {
  * Example: {0x00,0xfd,0xe8} yields a pointer at 0xfd.
  *
  * This MUST NOT be used for unconstrained whole numbers: X.691 11.8
- * requires the 2's-complement-binary-integer representation there, so
- * a leading 0x00 sign octet is significant and must be kept.
+ * requires the 2's-complement-binary-integer representation there, and
+ * aper_integer_canonical_contents() applies its minimum-octet rule (a
+ * required sign octet is kept, a redundant one is removed).
  */
 static const uint8_t *
 aper_integer_min_contents(const uint8_t *buf, const uint8_t *end) {
     while(end - buf > 1 && buf[0] == 0x00) {
         buf++;
     }
+    return buf;
+}
+
+/*
+ * Purpose: identify a redundant leading sign octet in signed 2's-complement
+ *          contents (X.691 11.8 minimum-octet rule).
+ * Original source: asn1c INTEGER PER codec; mirrors the UPER predicate so
+ *          the APER encoder cannot drift from the UPER rule.
+ * Version: 2026-12-07. Responsible party: asn1c maintainers.
+ * Parameters: buf,end - the whole octet buffer of the INTEGER value.
+ * Returns: 1 when buf[0] only repeats the sign that buf[1] already carries
+ *          (0x00 before a non-negative octet, 0xff before a negative one).
+ * Exceptions: none. History: extracted for the PER canonical-octet fix.
+ * Example: {0x00,0x4b,...} is redundant; {0x00,0x80} and {0xff,0x7f} are not.
+ */
+static int
+aper_integer_redundant_sign(const uint8_t *buf, const uint8_t *end) {
+    if(end - buf <= 1) return 0;
+    return (buf[0] == 0x00 && (buf[1] & 0x80) == 0)
+        || (buf[0] == 0xff && (buf[1] & 0x80) != 0);
+}
+
+/*
+ * Purpose: find the first significant octet of unconstrained signed contents.
+ * Original source: asn1c INTEGER PER codec, X.691 11.8.
+ * Version: 2026-12-07. Responsible party: asn1c maintainers.
+ * Parameters: buf,end - the whole octet buffer of the INTEGER value.
+ * Returns: pointer to the first octet after any redundant leading sign
+ *          octets. A required sign octet (0x00 before 0x80 for 128) is kept.
+ * Exceptions: none. History: added with the PER canonical-octet fix.
+ * Example: {0x00,0x4b,0x4b,0x4b,0x4b} yields a pointer at the second octet.
+ */
+static const uint8_t *
+aper_integer_canonical_contents(const uint8_t *buf, const uint8_t *end) {
+    while(aper_integer_redundant_sign(buf, end)) buf++;
     return buf;
 }
 
@@ -572,8 +608,10 @@ INTEGER_encode_aper(const asn_TYPE_descriptor_t *td,
     } else if(ct && (ct->lower_bound || (ct->flags & APC_SEMI_CONSTRAINED))) {
         if(aper_integer_put_semi(st, ct, specs, po)) ASN__ENCODE_FAILED;
     } else {
-        /* X.691 11.8 keeps signed unconstrained INTEGER sign octets. */
-        if(aper_integer_put_contents(st->buf, st->buf + st->size, po)) ASN__ENCODE_FAILED;
+        /* X.691 11.8: minimum octets. A required sign octet is kept, a
+         * redundant one is removed; the stored representation is untouched. */
+        const uint8_t *buf = aper_integer_canonical_contents(st->buf, st->buf + st->size);
+        if(aper_integer_put_contents(buf, st->buf + st->size, po)) ASN__ENCODE_FAILED;
     }
     ASN__ENCODED_OK(er);
 }
