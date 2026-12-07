@@ -171,21 +171,36 @@ aper_integer_get_wide(const asn_per_constraint_t *ct, asn_per_data_t *pd,
  * Purpose: read the APER constrained offset without signed arithmetic.
  * Original source: asn1c INTEGER PER codec, extracted during security fixes.
  * Version: 2026-10-20. Responsible party: asn1c maintainers.
- * Inputs: ct, constraints; pd, input state; offset, decoded output.
+ * Inputs: ct, constraints; specs, signedness; pd, input state; offset, decoded output.
  * Returns: RC_OK, RC_WMORE for truncation, or RC_FAIL for invalid metadata.
  * Exceptions: none. History: separates validation, arithmetic and bit I/O.
- * Example: aper_integer_get_offset(ct, pd, &offset).
+ * Example: aper_integer_get_offset(ct, specs, pd, &offset).
  */
 static enum asn_dec_rval_code_e
-aper_integer_get_offset(const asn_per_constraint_t *ct, asn_per_data_t *pd,
-                        uintmax_t *offset) {
+aper_integer_get_offset(const asn_per_constraint_t *ct, const asn_INTEGER_specifics_t *specs,
+                        asn_per_data_t *pd, uintmax_t *offset) {
     int raw;
     int bits = ct->range_bits;
+    uintmax_t span = 0;
 
     /* Metadata may be hand-written: bound it before shifts or allocation. */
     if(bits < 0 || (size_t)bits > 8 * sizeof(*offset)) return RC_FAIL;
     if(bits > 16) return aper_integer_get_wide(ct, pd, offset);
-    if(bits >= 8 && aper_get_align(pd) < 0) return RC_FAIL;
+    /*
+     * X.691 11.5.7: a range of up to 255 values is a bit-field; only a range
+     * of 256 values (8 bits) or more is octet-aligned. This mirrors
+     * aper_integer_put_offset(), which compares the span with 255.
+     */
+    if(bits == 8) {
+        int invalid = specs && specs->field_unsigned
+            ? per_unsigned_range_rebase((uintmax_t)ct->upper_bound, (uintmax_t)ct->lower_bound,
+                                        (uintmax_t)ct->upper_bound, &span)
+            : per_imax_range_rebase(ct->upper_bound, ct->lower_bound, ct->upper_bound, &span);
+        if(invalid || span > 255) return RC_FAIL;
+    }
+    if((bits > 8 || (bits == 8 && span >= 255))
+       && aper_get_align(pd) < 0)
+        return RC_FAIL;
     if(bits > 8) bits = 16;
     raw = per_get_few_bits(pd, bits);
     if(raw < 0) return RC_WMORE;
@@ -206,7 +221,7 @@ static enum asn_dec_rval_code_e
 aper_integer_get_constrained(INTEGER_t *st, const asn_per_constraint_t *ct,
                                const asn_INTEGER_specifics_t *specs, asn_per_data_t *pd) {
     uintmax_t offset;
-    enum asn_dec_rval_code_e code = aper_integer_get_offset(ct, pd, &offset);
+    enum asn_dec_rval_code_e code = aper_integer_get_offset(ct, specs, pd, &offset);
     if(code != RC_OK) return code;
 
     /* Native unsigned bounds occupy signed metadata slots as bit patterns. */
