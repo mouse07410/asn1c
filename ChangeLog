@@ -1,4 +1,18 @@
 Changes since v1.5.3:
+	* Preserve inline C members when the generator finds no header cycle.
+	  Resolve parameterized references in their ASN.1 module before checking
+	  every specialization emitted into the same header. Regenerate C code
+	  and update callers that used the former pointer layout.
+	* Encode binary REAL with an exact, minimal odd mantissa, including for
+	  subnormal doubles. Decode APER INTEGER ranges of up to 255 values
+	  without octet alignment and validate the span using checked range arithmetic.
+	  Thanks to Gabriel Ferreira for these fixes (PR #629).
+	* Free compiler save-path resources on output failures and return an
+	  error when asn_constant.h cannot be created or written. Enable the
+	  compiler leak regressions on macOS (PR #630, mr-j0nes).
+	* Emit the fewest signed octets for unconstrained C APER and UPER INTEGER
+	  values, retaining a leading sign octet when the value requires it
+	  (ITU-T X.691 section 11.8, PR #632, mr-j0nes).
 	* Build unber and enber against the skeletons even when generated runtime
 	  copies (asn_application.h, asn_config.h, ...) sit in the top build
 	  directory: their include path now lists the skeletons before the build

@@ -195,6 +195,7 @@ asn1c__save_library_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
             if(asn1c_copy_over(arg, destdir, dstpath, where) == -1) {
                 safe_fprintf(mkf, ">>>ABORTED<<<");
 				fclose(mkf);
+                asn1c_dep_chain_free(dlist);
 				return -1;
 			}
 
@@ -255,6 +256,7 @@ asn1c__save_example_mk_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
     mkf = asn1c_open_file(destdir, makefile_name, "", 0);
     if(mkf == NULL) {
         perror(makefile_name);
+        asn1c_dep_chain_free(dlist);
         return -1;
     }
     
@@ -322,6 +324,7 @@ asn1c__save_example_mk_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
             if(asn1c_copy_over(arg, destdir, dstpath, "implicit") == -1) {
                 safe_fprintf(mkf, ">>>ABORTED<<<");
                 fclose(mkf);
+                asn1c_dep_chain_free(dlist);
                 return -1;
 			}
             safe_fprintf(mkf, "\\\n\t%s%s", destdir, dlist->deps[i]->filename);
@@ -332,6 +335,7 @@ asn1c__save_example_mk_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
     if(need_to_generate_pdu_collection(arg)) {
         safe_fprintf(mkf, "\\\n\t%spdu_collection.c", destdir);
         if(generate_pdu_collection_file(arg, destdir)) {
+            fclose(mkf);
             return -1;
         }
     }
@@ -381,6 +385,7 @@ asn1c__save_example_am_makefile(arg_t *arg, const asn1c_dep_chainset *deps, cons
 	/* Generate example.am snippet */
 	mkf = asn1c_open_file(destdir, makefile_name, "", 0);
 	if(mkf == NULL) {
+		asn1c_dep_chain_free(dlist);
 		return -1;
 	}
 	safe_fprintf(mkf,
@@ -413,6 +418,7 @@ asn1c__save_example_am_makefile(arg_t *arg, const asn1c_dep_chainset *deps, cons
 			if(asn1c_copy_over(arg, destdir, dstpath, "implicit") == -1) {
 				safe_fprintf(mkf, ">>>ABORTED<<<");
 				fclose(mkf);
+				asn1c_dep_chain_free(dlist);
 				return -1;
 			}
 			safe_fprintf(mkf, "\\\n\t%s%s", destdir, dlist->deps[i]->filename);
@@ -422,8 +428,10 @@ asn1c__save_example_am_makefile(arg_t *arg, const asn1c_dep_chainset *deps, cons
 
 	if(need_to_generate_pdu_collection(arg)) {
 		safe_fprintf(mkf, "\\\n\t%spdu_collection.c", destdir);
-		if(generate_pdu_collection_file(arg, destdir))
+		if(generate_pdu_collection_file(arg, destdir)) {
+			fclose(mkf);
 			return -1;
+		}
 	}
 
 	safe_fprintf(mkf,
@@ -588,7 +596,8 @@ asn1c_save_compiled_output(arg_t *arg, const char *datadir, const char *destdir,
     asn1c_dep_chainset_free(deps);
     asn1c__cleanup_pdu_type();
 
-    generate_constant_file(arg, destdir);
+    if(generate_constant_file(arg, destdir) && ret == 0)
+        ret = -1;
 
     return ret;
 }
@@ -673,6 +682,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
 	
 	fp_c = asn1c_open_file(destdir, filename, ".c", &tmpname_c);
     if(fp_c == NULL) {
+        free(filename);
         return -1;
     }
     fp_h = asn1c_open_file(destdir, filename, ".h", &tmpname_h);
@@ -680,6 +690,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
         unlink(tmpname_c);
         free(tmpname_c);
         fclose(fp_c);
+        free(filename);
         return -1;
     }
 
@@ -753,6 +764,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
 			perror(tmpname_c);
 			free(tmpname_c);
 			free(tmpname_h);
+			free(filename);
 			return -1;
 		}
 	}
@@ -767,6 +779,7 @@ asn1c_save_streams(arg_t *arg, asn1c_dep_chainset *deps, const char *destdir,
 			perror(tmpname_h);
 			free(tmpname_c);
 			free(tmpname_h);
+			free(filename);
 			return -1;
 		}
 	}
@@ -932,6 +945,7 @@ generate_pdu_collection_file(arg_t *arg, const char *destdir) {
     FILE *fp = asn1c_open_file(destdir, "pdu_collection", ".c", 0);
 	if(fp == NULL) {
 		perror("pdu_collection.c");
+		abuf_free(buf);
 		return -1;
 	}
     safe_fwrite(buf->buffer, buf->length, 1, fp);
@@ -947,6 +961,7 @@ generate_pdu_collection_file(arg_t *arg, const char *destdir) {
 	    "      See pdu_collection.c for the complete list of available PDU types.\n",
 	    (prefix && prefix[0]) ? prefix : "");
 	
+    abuf_free(buf);
     return 0;
 }
 
@@ -1290,10 +1305,19 @@ generate_constant_file(arg_t *arg, const char *destdir) {
         FILE *fp = asn1c_open_file(destdir, filename, ".h", 0);
         if(fp == NULL) {
             perror("asn_constant.h");
+            free(filename);
+            abuf_free(buf);
             return -1;
         }
-        safe_fwrite(buf->buffer, buf->length, 1, fp);
-        fclose(fp);
+        /* A buffered write can fail either here or when fclose flushes it. */
+        size_t written = fwrite(buf->buffer, 1, buf->length, fp);
+        int close_result = fclose(fp);
+        if(written != buf->length || close_result == EOF) {
+            fprintf(stderr, "Cannot write %s.h\n", filename);
+            free(filename);
+            abuf_free(buf);
+            return -1;
+        }
     }
     safe_fprintf(stderr, "Generated %s.h\n", filename);
     free(filename);

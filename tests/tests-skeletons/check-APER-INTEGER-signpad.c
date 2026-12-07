@@ -25,7 +25,11 @@
  * the length-determinant encoding (65000 -> 03 00 fd e8 instead of
  * 02 fd e8). The fix normalizes only the semi-constrained case and
  * leaves the unconstrained 2's-complement form untouched (verified
- * against the FFASN1 reference implementation).
+ * against the FFASN1 reference implementation). The unconstrained
+ * encoder also emits the minimum number of octets (X.691 11.8), dropping
+ * only redundant leading sign octets; the representation cases below
+ * assert that rule and that the canonical UPER decoder accepts the
+ * result.
  */
 
 #include <stdio.h>
@@ -239,6 +243,9 @@ static void
 check_noncanonical_uper_rejected(void) {
 	/* Length two followed by 00 01 is a non-minimal positive INTEGER. */
 	static const uint8_t noncanonical[] = {0x02, 0x00, 0x01};
+	/* The same rule for a five-octet redundant representation. */
+	static const uint8_t noncanonical_five[] = {
+		0x05, 0x00, 0x4b, 0x4b, 0x4b, 0x4b};
 	asn_codec_ctx_t canonical = {0};
 	INTEGER_t *decoded = 0;
 	asn_dec_rval_t dec_rval;
@@ -247,7 +254,179 @@ check_noncanonical_uper_rejected(void) {
 	dec_rval = uper_decode_complete(&canonical, &asn_DEF_INTEGER,
 		(void **)&decoded, noncanonical, sizeof(noncanonical));
 	assert(dec_rval.code == RC_FAIL);
+	if(decoded) {
+		ASN_STRUCT_FREE(asn_DEF_INTEGER, decoded);
+		decoded = 0;
+	}
+
+	dec_rval = uper_decode_complete(&canonical, &asn_DEF_INTEGER,
+		(void **)&decoded, noncanonical_five, sizeof(noncanonical_five));
+	assert(dec_rval.code == RC_FAIL);
 	if(decoded) ASN_STRUCT_FREE(asn_DEF_INTEGER, decoded);
+}
+
+/*
+ * Encode an unconstrained value held in an explicit two's-complement
+ * representation. The caller keeps ownership of the stored buffer; the
+ * encoder must only read it and must normalise the octets it puts on the
+ * wire (X.691 11.8: the minimum number of octets).
+ */
+static ssize_t
+encode_representation(int aligned, uint8_t *stored, size_t stored_bytes,
+                      uint8_t *out, size_t out_size) {
+	INTEGER_t st;
+	uint8_t snapshot[128];
+	asn_enc_rval_t enc_rval;
+
+	assert(stored_bytes <= sizeof(snapshot));
+	memcpy(snapshot, stored, stored_bytes);
+
+	memset(&st, 0, sizeof(st));
+	st.buf = stored;
+	st.size = stored_bytes;
+	/* These cases carry no specifics: the plain unconstrained encoding. */
+	asn_DEF_INTEGER.specifics = 0;
+	if(aligned) {
+		enc_rval = aper_encode_to_buffer(&asn_DEF_INTEGER, 0, &st,
+			out, out_size);
+	} else {
+		enc_rval = uper_encode_to_buffer(&asn_DEF_INTEGER, 0, &st,
+			out, out_size);
+	}
+	assert(enc_rval.encoded > 0);
+
+	/*
+	 * The stored representation is the caller's data: the encoder may only
+	 * read it. The octets it puts on the wire are canonical, but the value
+	 * it was handed must come back byte-for-byte unchanged (no in-place
+	 * trimming of the buffer, no reshuffling of its size).
+	 */
+	assert(st.buf == stored);
+	assert(st.size == stored_bytes);
+	if(memcmp(st.buf, snapshot, stored_bytes) != 0) {
+		size_t i;
+		fprintf(stderr, "stored representation was modified:");
+		for(i = 0; i < stored_bytes; i++)
+			fprintf(stderr, " %02x", stored[i]);
+		fprintf(stderr, " (was");
+		for(i = 0; i < stored_bytes; i++)
+			fprintf(stderr, " %02x", snapshot[i]);
+		fprintf(stderr, ")\n");
+		assert(0);
+	}
+	return enc_rval.encoded;
+}
+
+/*
+ * A stored representation with redundant leading sign octets must encode
+ * exactly like the minimal form of the same value, for UPER and APER. The
+ * canonical-mode UPER decoder must accept the result, because the encoder
+ * must not emit bytes its own strict decoder rejects.
+ */
+static void
+check_representation(int lineno, const char *what, uint8_t *stored,
+                     size_t stored_bytes, const uint8_t *expected,
+                     size_t expected_bytes) {
+	uint8_t out[128];
+	asn_codec_ctx_t canonical = {0};
+	INTEGER_t *decoded = 0;
+	asn_dec_rval_t dec_rval;
+	ssize_t bits;
+	size_t bytes;
+	size_t i;
+	int aligned;
+
+	for(aligned = 0; aligned <= 1; aligned++) {
+		bits = encode_representation(aligned, stored, stored_bytes,
+			out, sizeof(out));
+		bytes = (size_t)((bits + 7) / 8);
+
+		printf("%d: [%s] %s %zu-octet stored form encodes as", lineno,
+			what, aligned ? "APER" : "UPER", stored_bytes);
+		for(i = 0; i < bytes; i++) printf(" %02x", out[i]);
+		printf("\n");
+
+		assert(bytes == expected_bytes);
+		assert(memcmp(out, expected, expected_bytes) == 0);
+
+		if(!aligned) {
+			canonical.uper_canonical = 1;
+			dec_rval = uper_decode_complete(&canonical,
+				&asn_DEF_INTEGER, (void **)&decoded, out, bytes);
+			assert(dec_rval.code == RC_OK);
+			ASN_STRUCT_FREE(asn_DEF_INTEGER, decoded);
+			decoded = 0;
+		}
+	}
+}
+
+static void
+check_nonminimal_ber_canonicalised(void) {
+	/* beta = 1263225675 with a redundant leading 0x00 octet. */
+	static const uint8_t nonminimal_ber[] = {
+		0x02, 0x05, 0x00, 0x4b, 0x4b, 0x4b, 0x4b};
+	static uint8_t minimal_stored[] = {0x4b, 0x4b, 0x4b, 0x4b};
+	uint8_t from_ber[128];
+	uint8_t from_canonical[128];
+	INTEGER_t *decoded = 0;
+	INTEGER_t *accepted = 0;
+	asn_dec_rval_t dec_rval;
+	asn_codec_ctx_t canonical = {0};
+	ssize_t ber_bits;
+	ssize_t canonical_bits;
+	size_t ber_bytes;
+	size_t canonical_bytes;
+	size_t i;
+	int aligned;
+
+	dec_rval = ber_decode(0, &asn_DEF_INTEGER, (void **)&decoded,
+		nonminimal_ber, sizeof(nonminimal_ber));
+	assert(dec_rval.code == RC_OK);
+	assert(decoded != 0);
+	/* The BER decoder is lenient: it keeps the five stored octets. */
+	assert(decoded->size == 5);
+	assert(memcmp(decoded->buf, nonminimal_ber + 2, 5) == 0);
+
+	for(aligned = 0; aligned <= 1; aligned++) {
+		ber_bits = encode_representation(aligned, decoded->buf,
+			decoded->size, from_ber, sizeof(from_ber));
+		canonical_bits = encode_representation(aligned, minimal_stored,
+			sizeof(minimal_stored), from_canonical,
+			sizeof(from_canonical));
+		ber_bytes = (size_t)((ber_bits + 7) / 8);
+		canonical_bytes = (size_t)((canonical_bits + 7) / 8);
+
+		if(ber_bits != canonical_bits || ber_bytes != canonical_bytes
+		   || memcmp(from_ber, from_canonical, ber_bytes) != 0) {
+			fprintf(stderr, "%d: [ber origin] %s 5 stored octets encode as",
+				__LINE__, aligned ? "APER" : "UPER");
+			for(i = 0; i < ber_bytes; i++)
+				fprintf(stderr, " %02x", from_ber[i]);
+			fprintf(stderr, ", canonical 4 octets encode as");
+			for(i = 0; i < canonical_bytes; i++)
+				fprintf(stderr, " %02x", from_canonical[i]);
+			fprintf(stderr, "\n");
+			assert(0);
+		}
+		assert(ber_bits == canonical_bits);
+		/* Length determinant 4 plus the four content octets. */
+		assert(ber_bytes == 5);
+		assert(from_ber[0] == 0x04);
+		assert(memcmp(from_ber + 1, minimal_stored, 4) == 0);
+
+		if(!aligned) {
+			/* The strict decoder must accept what the encoder emitted. */
+			canonical.uper_canonical = 1;
+			dec_rval = uper_decode_complete(&canonical,
+				&asn_DEF_INTEGER, (void **)&accepted,
+				from_ber, ber_bytes);
+			assert(dec_rval.code == RC_OK);
+			ASN_STRUCT_FREE(asn_DEF_INTEGER, accepted);
+			accepted = 0;
+		}
+	}
+
+	ASN_STRUCT_FREE(asn_DEF_INTEGER, decoded);
 }
 
 static void
@@ -352,6 +531,31 @@ main() {
 	static const uint8_t un_zero[] = {0x01, 0x00};
 	check_case(__LINE__, "unconstrained", 0, 0, &ct_unconstrained,
 		un_zero, sizeof(un_zero), 1);
+
+	check_nonminimal_ber_canonicalised();
+
+	/* ---- Redundant stored sign octets are removed on the wire ---- */
+	/* The value decides the encoding, not how it was decoded. */
+	static uint8_t rep_m1[] = {0xff, 0xff};          /* -1 with a spare 0xff */
+	static uint8_t rep_m129[] = {0xff, 0x7f};        /* -129, sign required */
+	static uint8_t rep_128[] = {0x00, 0x80};         /* 128, sign required */
+	static uint8_t rep_two_zero[] = {0x00, 0x00, 0x01};   /* 1, two spares */
+	static uint8_t rep_three_ff[] = {0xff, 0xff, 0xff};   /* -1, two spares */
+	static const uint8_t wire_m1[] = {0x01, 0xff};
+	static const uint8_t wire_m129[] = {0x02, 0xff, 0x7f};
+	static const uint8_t wire_128[] = {0x02, 0x00, 0x80};
+	static const uint8_t wire_1[] = {0x01, 0x01};
+	check_representation(__LINE__, "stored redundant", rep_m1,
+		sizeof(rep_m1), wire_m1, sizeof(wire_m1));
+	check_representation(__LINE__, "stored required sign", rep_m129,
+		sizeof(rep_m129), wire_m129, sizeof(wire_m129));
+	check_representation(__LINE__, "stored required sign", rep_128,
+		sizeof(rep_128), wire_128, sizeof(wire_128));
+	/* Two redundant octets: the canonicaliser must loop, not strip once. */
+	check_representation(__LINE__, "stored two redundant 0x00", rep_two_zero,
+		sizeof(rep_two_zero), wire_1, sizeof(wire_1));
+	check_representation(__LINE__, "stored two redundant 0xff", rep_three_ff,
+		sizeof(rep_three_ff), wire_m1, sizeof(wire_m1));
 
 	/* ---- Fully constrained (X.691 11.5) ---- */
 	static const uint8_t c16_65000[] = {0xfd, 0xe8};
