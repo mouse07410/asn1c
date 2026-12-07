@@ -596,7 +596,8 @@ asn1c_save_compiled_output(arg_t *arg, const char *datadir, const char *destdir,
     asn1c_dep_chainset_free(deps);
     asn1c__cleanup_pdu_type();
 
-    generate_constant_file(arg, destdir);
+    if(generate_constant_file(arg, destdir) && ret == 0)
+        ret = -1;
 
     return ret;
 }

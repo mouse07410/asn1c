@@ -1,26 +1,34 @@
 /*
- * generate_constant_file() must free the rendered buffer and the
- * generated filename on its open-failure exit.
+ * The save step must report a failed asn_constant.h write, and
+ * generate_constant_file() must free the rendered buffer and the generated
+ * filename on that failure exit.
  *
- * The function renders the constant collection into an abuf and builds the
- * output filename with calloc. When asn_constant.h cannot be opened (for
- * example, the destination already has a directory with that name) it returns
- * without freeing either allocation. The caller ignores the return value, so
- * the compile still succeeds and the only leak marker is LeakSanitizer.
+ * generate_constant_file() renders the constant collection into an abuf and
+ * builds the output filename with calloc. When the header cannot be opened
+ * (for example, the destination already holds a directory with that name) the
+ * failure must reach the caller, but asn1c_save_compiled_output() used to
+ * discard the return value and still report success.
  *
- * Three cases compile into a mkdtemp() destination with the real skeletons
- * directory:
- *   1. open failure: asn_constant.h is pre-created as a directory, so the
- *      write fails after both allocations. The compile must still return 0
- *      (the caller ignores the error), stderr must carry the open failure,
- *      the success message must be absent, and the blocker must still be a
- *      directory. LeakSanitizer at exit proves the frees.
+ * Five cases compile into a mkdtemp() destination with the real skeletons
+ * directory. Each case carries its own expected outcome, and the diagnostics
+ * run before the return-value check so a failing case still proves the stage
+ * it reached:
+ *   1. failure: asn_constant.h is pre-created as a directory, so the ranged
+ *      schema's write fails after both allocations. The compile must return
+ *      non-zero, stderr must carry the exact open failure, the success message
+ *      must be absent, and the blocker must still be a directory.
+ *      LeakSanitizer at exit proves the frees.
  *   2. success: the same schema into a fresh destination writes
- *      asn_constant.h with min_val_T/max_val_T, so the free after the write is
- *      exercised while the written file still proves the write ran first.
+ *      asn_constant.h with min_val_T/max_val_T.
  *   3. empty: a BOOLEAN-only schema renders no constant collection, so the
  *      function returns before allocating the filename and no asn_constant.h
- *      appears. This case is green before and after by design.
+ *      appears.
+ *   4. no masking: blocking the earlier asn_config.h support file makes that
+ *      step fail, but the constant file is then written successfully. The
+ *      compile must still return non-zero and stderr must show both stages:
+ *      the later success must not turn the earlier failure into success.
+ *   5. nothing to write: a BOOLEAN-only schema with asn_constant.h blocked
+ *      must still return 0, because there is nothing to write and no failure.
  * The program is linked with the suite sanitizer flags.
  */
 #define _XOPEN_SOURCE 700
@@ -235,6 +243,20 @@ file_contains(const char *path, const char *needle) {
     return found;
 }
 
+/* 1 = a line starts with prefix, 0 = no such line. */
+static int
+has_line_prefix(const char *text, const char *prefix) {
+    const char *line = text;
+    size_t len = strlen(prefix);
+
+    for(;;) {
+        if(strncmp(line, prefix, len) == 0) return 1;
+        line = strchr(line, '\n');
+        if(line == NULL) return 0;
+        line++;
+    }
+}
+
 static int
 remove_entry(const char *path, const struct stat *sb, int flag,
              struct FTW *ftw) {
@@ -253,8 +275,55 @@ typedef struct {
     const char *name;
     const char *schema;
     const char *blocker;        /* directory created in the destination, or NULL */
-    int expect_constant_file;   /* 1 = written with macros, 0 = absent */
+    int expect_success;         /* 1 = the save step returns 0 */
+    const char *expect_error;   /* exact perror line the failing step must print */
+    int expect_generated;       /* 1 = "Generated asn_constant.h" must appear */
+    int expect_constant_file;   /* 1 = written with min_val_T/max_val_T */
 } constant_case_t;
+
+static int
+check_stderr(const char *captured, const char *needle, int expect,
+             const char *name) {
+    int present = strstr(captured, needle) != NULL;
+
+    if(present != expect) {
+        fprintf(stderr, "FAIL: case %s: stderr must %scontain \"%s\"\n",
+                name, expect ? "" : "not ", needle);
+        fprintf(stderr, "---- captured stderr ----\n%s\n", captured);
+        return -1;
+    }
+    return 0;
+}
+
+/*
+ * The reported line must start a line. asn1c_open_file() also prints a
+ * full-path variant ("<destdir>/asn_constant.h: Is a directory"), which
+ * contains the bare needle as a substring, so a plain strstr() search would
+ * still pass if the step's own perror() disappeared.
+ */
+static int
+check_stderr_line_prefix(const char *captured, const char *prefix,
+                         const char *name) {
+    if(!has_line_prefix(captured, prefix)) {
+        fprintf(stderr, "FAIL: case %s: stderr must contain a line starting "
+                        "with \"%s\"\n", name, prefix);
+        fprintf(stderr, "---- captured stderr ----\n%s\n", captured);
+        return -1;
+    }
+    return 0;
+}
+
+static int
+check_blocker(const char *blocker, const char *name) {
+    struct stat st;
+
+    if(lstat(blocker, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        fprintf(stderr, "FAIL: case %s: the blocker is no longer a "
+                        "directory\n", name);
+        return -1;
+    }
+    return 0;
+}
 
 static int
 check_constant_file(const char *destdir, int expect, const char *name) {
@@ -299,7 +368,6 @@ run_case(const constant_case_t *c, const char *skeletons, const char *tmp) {
     char tmpl[1024];
     char destdir[8192];
     char blocker[8192];
-    struct stat st;
     asn1p_t *asn;
     FILE *tmp_stderr;
     int saved_fd;
@@ -361,42 +429,39 @@ run_case(const constant_case_t *c, const char *skeletons, const char *tmp) {
     }
 
     /*
-     * generate_constant_file()'s return value is ignored by the caller, so
-     * every case compiles successfully; the save step does not report the failure.
+     * Per-case diagnostics first: they must be proven even when the compile
+     * return value is the thing the fix changes.
      */
-    if(ret != 0) {
-        fprintf(stderr, "FAIL: case %s: the compile failed unexpectedly\n",
-                c->name);
+    if(c->expect_error != NULL
+       && check_stderr_line_prefix(captured, c->expect_error, c->name) != 0)
+        goto out;
+    if(check_stderr(captured, "Generated asn_constant.h",
+                    c->expect_generated, c->name) != 0)
+        goto out;
+    if(c->blocker != NULL && check_blocker(blocker, c->name) != 0)
+        goto out;
+    if(c->expect_constant_file) {
+        if(check_constant_file(destdir, 1, c->name) != 0) goto out;
+    } else if(c->blocker == NULL) {
+        /*
+         * A blocker that occupies asn_constant.h makes the absence check
+         * meaningless; the directory check above covers that case instead.
+         */
+        if(check_constant_file(destdir, 0, c->name) != 0) goto out;
+    }
+
+    if((ret == 0) != c->expect_success) {
+        fprintf(stderr, "FAIL: case %s: the compile returned %d, but the "
+                        "case expects %s\n", c->name, ret,
+                c->expect_success ? "success" : "failure");
         fprintf(stderr, "---- captured stderr ----\n%s\n", captured);
         goto out;
     }
 
-    if(c->blocker != NULL) {
-        if(strstr(captured, "asn_constant.h: Is a directory") == NULL) {
-            fprintf(stderr, "FAIL: case %s: stderr does not carry the "
-                            "asn_constant.h open failure\n", c->name);
-            fprintf(stderr, "---- captured stderr ----\n%s\n", captured);
-            goto out;
-        }
-        if(strstr(captured, "Generated asn_constant.h") != NULL) {
-            fprintf(stderr, "FAIL: case %s: stderr claims the constant file "
-                            "was generated\n", c->name);
-            fprintf(stderr, "---- captured stderr ----\n%s\n", captured);
-            goto out;
-        }
-        if(lstat(blocker, &st) != 0 || !S_ISDIR(st.st_mode)) {
-            fprintf(stderr, "FAIL: case %s: the blocker is no longer a "
-                            "directory\n", c->name);
-            goto out;
-        }
-        printf("case %s: the error exit ran and the blocker is still a "
-               "directory\n", c->name);
-    } else {
-        if(check_constant_file(destdir, c->expect_constant_file, c->name) != 0)
-            goto out;
-        printf("case %s: the compile succeeded and the constant file is %s\n",
-               c->name, c->expect_constant_file ? "present" : "absent");
-    }
+    printf("case %s: exit status %s, asn_constant.h %s%s\n",
+           c->name, c->expect_success ? "0" : "non-zero",
+           c->expect_generated ? "generated" : "not generated",
+           c->blocker == NULL ? "" : ", blocker still a directory");
     rc = 0;
 
 out:
@@ -411,13 +476,23 @@ out:
 int
 main(void) {
     static const constant_case_t cases[] = {
-        /* 1. Open failure: the constant file is rendered, then cannot be
-         * opened, so the error exit must free the buffer and filename. */
-        {"open-failure", constant_schema, "asn_constant.h", 0},
+        /* 1. Write failure: the constant file is rendered, then cannot be
+         * opened, so the save step must fail and the error exit frees the
+         * buffer and filename. */
+        {"write-failure", constant_schema, "asn_constant.h",
+         0, "asn_constant.h: Is a directory", 0, 0},
         /* 2. Success: the file is written, then the normal frees run. */
-        {"success", constant_schema, NULL, 1},
+        {"success", constant_schema, NULL, 1, NULL, 1, 1},
         /* 3. Empty collection: the function returns before allocating. */
-        {"empty", empty_schema, NULL, 0},
+        {"empty", empty_schema, NULL, 1, NULL, 0, 0},
+        /* 4. No masking: asn_config.h fails first, the constant file is
+         * written afterwards, and the earlier failure must survive. */
+        {"no-masking", constant_schema, "asn_config.h",
+         0, "asn_config.h: Is a directory", 1, 1},
+        /* 5. Empty collection with a blocked constant path: nothing to
+         * write, so the compile still succeeds. */
+        {"empty-blocked", empty_schema, "asn_constant.h",
+         1, NULL, 0, 0},
     };
     const char *skeletons = skeletons_dir();
     const char *tmp = getenv("TMPDIR");
@@ -430,7 +505,8 @@ main(void) {
         if(run_case(&cases[i], skeletons, tmp) != 0) return 1;
     }
 
-    printf("PASS: the constant-file buffer and filename are freed on every "
+    printf("PASS: the constant file is written or its failure is reported, "
+           "and the constant-file buffer and filename are freed on every "
            "exit\n");
     return 0;
 }
