@@ -1304,6 +1304,8 @@ generate_constant_file(arg_t *arg, const char *destdir) {
         FILE *fp = asn1c_open_file(destdir, filename, ".h", 0);
         if(fp == NULL) {
             perror("asn_constant.h");
+            free(filename);
+            abuf_free(buf);
             return -1;
         }
         safe_fwrite(buf->buffer, buf->length, 1, fp);
