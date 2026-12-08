@@ -87,6 +87,7 @@ check_PER_strict_ext_SOURCES = check-PER-strict-ext.c
 check_PER_strict_ext_LDADD = -lm $(top_builddir)/skeletons/libasn1cskeletons_strict.la
 
 check_XER_empty_primitive_SOURCES = check-XER-empty-primitive.c
+check_XER_empty_primitive_LDADD = -lm $(top_builddir)/skeletons/libasn1cskeletons_strict.la
 
 if EXPLICIT_M32
 check_PROGRAMS +=                   \
