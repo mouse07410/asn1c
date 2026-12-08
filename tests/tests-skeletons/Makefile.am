@@ -22,6 +22,7 @@ check_PROGRAMS =                \
     check-XER-octstr-pdu        \
     check-XER-empty-names       \
     check-XER-empty-optionals   \
+    check-XER-empty-primitive   \
     check-XER-formatting        \
     check-XER-formatting-regression \
     check-XER-CHOICE-formatting \
@@ -84,6 +85,8 @@ check_UTCTime_codecs_tolerant_SOURCES = check-UTCTime-codecs.c \
 check_PER_strict_ext_CFLAGS = -DASN_REJECT_UNKNOWN_EXTENSIONS
 check_PER_strict_ext_SOURCES = check-PER-strict-ext.c
 check_PER_strict_ext_LDADD = -lm $(top_builddir)/skeletons/libasn1cskeletons_strict.la
+
+check_XER_empty_primitive_SOURCES = check-XER-empty-primitive.c
 
 if EXPLICIT_M32
 check_PROGRAMS +=                   \

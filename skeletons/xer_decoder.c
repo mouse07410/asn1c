@@ -241,8 +241,9 @@ xer_check_tag(const void *buf_ptr, int size, const char *need_tag) {
 			RETURN(RC_WMORE);			\
 		chunk_size = converted_size;			\
 	} while(0)
+static const char xer_empty_chunk[] = "";
 #define	XER_GOT_EMPTY()	do {					\
-	if(body_receiver(struct_key, 0, 0, size > 0) == -1)	\
+	if(body_receiver(struct_key, xer_empty_chunk, 0, size > 0) == -1) \
 			RETURN(RC_FAIL);			\
 	} while(0)
 
