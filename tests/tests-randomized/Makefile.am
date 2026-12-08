@@ -54,6 +54,7 @@ TESTS += bundles/16-SEQUENCE-bundle.txt
 TESTS += bundles/17-SEQUENCE-OF-bundle.txt
 TESTS += bundles/19-SET-OF-bundle.txt
 TESTS += bundles/20-retagged-strings-bundle.txt
+TESTS += bundles/21-multi-pdu-bundle.txt
 
 EXTRA_DIST =                    \
     check-corpus.sh             \

@@ -145,12 +145,27 @@ make_clean_before_test() {
     if [ "${need_clean_before_test}" = "1" ] ; then
         Make clean
     else
-        # Low resolution file system mtime prevents rapid testing
-        # without recompilation. We have to clean at least the most
-        # critical portion of the objects. This will reach our objective
-        # of fast compile times (since most of skeletons are not recompiled),
-        # but won't yield a stale T.o object where newer T.c source exists.
-        rm -f T.o libasncodec.a || :
+        # Low resolution file system mtime prevents rapid testing without
+        # recompilation: consecutive cases in a bundle can write a new source
+        # with the same whole-second timestamp as the previous object, and make
+        # then keeps the stale object. Fast compile times come from reusing the
+        # skeleton objects (their .c is a symlink and never regenerated), not
+        # from reusing generated module objects.
+        #
+        # A case may declare several types (T, U, a shared Shared, ...), so
+        # removing only T.o is not enough: the next line in the same bundle
+        # regenerates U.c/Shared.c in this directory and would otherwise link
+        # the previous line's descriptor into libasncodec.a. The names, and
+        # therefore the -E assertion, stay the same, so the stale object is
+        # silently invisible. Remove every generated module object and its .d,
+        # keeping only objects whose source is a skeleton symlink.
+        # pdu_collection.c is rewritten for every case as well.
+        rm -f libasncodec.a pdu_collection.o pdu_collection.d || :
+        for o in *.o; do
+            [ -e "$o" ] || continue
+            [ -L "${o%.o}.c" ] && continue
+            rm -f "$o" "${o%.o}.d" || :
+        done
     fi
 }
 
@@ -202,6 +217,34 @@ verify_asn_type() {
     fi
     echo "Testing [$asn] ${where}"
 
+    # Extract every declared type name. Adjacent declarations on one line are
+    # ordinary ASN.1 and are the supported multi-PDU form, so scan all of them.
+    names=`printf '%s' "$asn" | sed 's/--.*//' | tr '=' '\n' |
+        sed -n -e 's/^[[:space:]]*\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p' \
+               -e 's/.*[[:space:]]\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p'`
+    if [ -z "${names}" ]; then
+        echo "FAIL: cannot extract a type name from [$asn] ${where}" >&2
+        return 1
+    fi
+
+    # A line may assert which declared types are entry points: -- PDUS=T,U
+    pdus=`printf '%s' "$asn" | sed -n 's/.*PDUS=\([A-Za-z0-9_,-]*\).*/\1/p'`
+    if [ -n "${pdus}" ]; then
+        for expected in `printf '%s' "${pdus}" | tr ',' ' '`; do
+            found=0
+            for name in ${names}; do
+                if [ "${name}" = "${expected}" ]; then
+                    found=1
+                    break
+                fi
+            done
+            if [ "${found}" != 1 ]; then
+                echo "FAIL: PDUS=${expected} is not a declared type in [$asn] ${where}" >&2
+                return 1
+            fi
+        done
+    fi
+
     mkdir -p ${RNDTEMP}
 
     if [ "x${mode}" = "xsyntax" ]; then
@@ -214,7 +257,7 @@ verify_asn_type() {
         fi
     fi
 
-    if (set -e && cd "${RNDTEMP}" && compile_and_test "$asn" "${where}"); then
+    if (set -e && cd "${RNDTEMP}" && compile_and_test "$asn" "${where}" "$names" "$pdus"); then
         echo "OK [$asn] ${where}"
         tests_succeeded=`expr ${tests_succeeded} + 1`
     else
@@ -288,16 +331,31 @@ get_param() {
 }
 
 # Purpose: Compile one case, verify round trips/copies, and optionally create seeds/fuzz.
-# Source: asn1c randomized harness. Version/date: 2026-10-12.
-# Inputs: $1 is ASN.1 text; $2 is its diagnostic location. Corpus/fuzzer policy
-# and compiler settings come from the validated harness environment.
+# Source: asn1c randomized harness. Version/date: 2026-12-07.
+# Inputs: $1 is ASN.1 text; $2 is its diagnostic location; $3 is the space-
+# or newline-separated list of declared type names; $4 is the optional
+# comma-separated PDUS= expectation. Corpus/fuzzer policy and compiler
+# settings come from the validated harness environment.
 # Returns: zero on success; 1-5 on generation, compilation, codec, or fuzz failure.
 # Exceptions: none; tool errors propagate. Runs in the temporary case directory.
 # Responsible party: asn1c maintainers. History: corpus generation became opt-in
-# for non-fuzz runs. Example: compile_and_test 'T ::= BOOLEAN' 'Boolean case'.
+# for non-fuzz runs; multi-PDU selection and the PDUS= assertion were added.
+# Example: compile_and_test 'T ::= BOOLEAN' 'Boolean case' T ''.
 compile_and_test() {
     asn="$1"
     where="$2"
+    names="$3"
+    pdus="$4"
+
+    # Candidate PDU selection comes before the mode flag so the corpus
+    # producer and the fuzz consumer name the same PDUs.
+    pdu_args=""
+    for name in ${names}; do
+        pdu_args="${pdu_args} -p ${name}"
+    done
+    if [ -n "${pdus}" ]; then
+        pdu_args="${pdu_args} -E ${pdus}"
+    fi
 
     if [ "x$CC" = "x" ]; then CCSTR=""; else CCSTR="CC=${CC} "; fi
     reproduce_make="cd \"${RNDTEMP}\" && ${CCSTR}CFLAGS=\"${CFLAGS}\" ${MAKE}"
@@ -315,6 +373,7 @@ compile_and_test() {
 
     rm -f random-test-driver.o
     rm -f random-test-driver
+    rm -f pdu_collection.o pdu_collection.d
     CFLAGS="${CFLAGS}" Make
     if [ $? -ne 0 ] ; then
         echo "Cannot compile C for $asn in ${RNDTEMP}"
@@ -331,7 +390,7 @@ compile_and_test() {
     if [ "$rmax" -ge 16384 ]; then iterations=8; fi
 
     echo "Checking random data encode-decode (${iterations} iterations, ${RANDOM_TEST_TIMEOUT}s limit)"
-    round_trip_check_cmd="${ASAN_ENV_FLAGS} ./random-test-driver -s ${rmax} -n ${iterations} ${encodings} -c"
+    round_trip_check_cmd="${ASAN_ENV_FLAGS} ./random-test-driver -s ${rmax} -n ${iterations} ${encodings}${pdu_args} -c"
     echo "(${reproduce_make} && ${round_trip_check_cmd})" > .test-reproduce
     if run_bounded_driver "$RANDOM_TEST_TIMEOUT" "$round_trip_check_cmd"; then
         echo "Random test OK"
@@ -341,7 +400,7 @@ compile_and_test() {
     fi
 
     echo "Checking random data copy (${iterations} iterations, ${RANDOM_TEST_TIMEOUT}s limit)"
-    copy_check_cmd="${ASAN_ENV_FLAGS} ./random-test-driver -s ${rmax} -n ${iterations} ${encodings} -y"
+    copy_check_cmd="${ASAN_ENV_FLAGS} ./random-test-driver -s ${rmax} -n ${iterations} ${encodings}${pdu_args} -y"
     echo "(${reproduce_make} && ${copy_check_cmd})" > .test-reproduce
     if run_bounded_driver "$RANDOM_TEST_TIMEOUT" "$copy_check_cmd"; then
         echo "Copy test OK"
@@ -359,7 +418,7 @@ compile_and_test() {
     echo "Generating new random data"
     rm -rf random-data
     cmd="${ASAN_ENV_FLAGS} UBSAN_OPTIONS=print_stacktrace=1"
-    cmd="${cmd} ./random-test-driver -s ${rmax} -n ${iterations} ${encodings} -g random-data"
+    cmd="${cmd} ./random-test-driver -s ${rmax} -n ${iterations} ${encodings}${pdu_args} -g random-data"
     echo "(${reproduce_make} && ${cmd})" > .test-reproduce
     if run_bounded_driver "$RANDOM_TEST_TIMEOUT" "$cmd" ; then
         echo "Random data generated OK"
@@ -437,10 +496,18 @@ compile_and_test() {
             echo "No requested fuzzer corpus found, skipping fuzzing"
         else
             echo "Fuzzer corpora:${fuzz_targets}"
+            pdu_csv=""
+            for name in ${names}; do
+                if [ -z "${pdu_csv}" ]; then
+                    pdu_csv="${name}"
+                else
+                    pdu_csv="${pdu_csv},${name}"
+                fi
+            done
             {
             echo "fuzz:${fuzz_targets}"
             echo "fuzz-%: ${fuzz_data_dir}/% random-test-driver"
-            echo "	ASN1_DATA_DIR=\$< ${fuzz_cmd} \$<"
+            echo "	ASN1_DATA_DIR=\$< ASN1_PDU=\"${pdu_csv}\" ${fuzz_cmd} \$<"
             } >> Makefile
             have_fuzz_targets=1
         fi
@@ -499,24 +566,19 @@ asn1c_invoke() {
 
 # Purpose: Generate the per-case ASN.1 project and its randomized-test Makefile.
 # Original source: The asn1c randomized test driver.
-# Version: 2026-07-17, cache-safe per-program ASN1_TEXT compilation.
+# Version: 2026-12-07, multi-PDU driver with the generated PDU collection.
 # Parameters:
-#   $1 - ASN.1 declaration text for the generated T type.
+#   $1 - ASN.1 declaration text, possibly declaring several types.
 #   $2 - Human-readable bundle location used in generated diagnostics.
 # Returns: Zero after generating the project; non-zero when generation or setup fails.
 # Exceptions: None; filesystem and compiler failures are returned to the caller.
 # Author: asn1c maintainers.
 # History: Updated on 2026-07-17 to keep case-specific flags off shared codec objects.
+#   Updated to compile pdu_collection.c as a program source instead of hard-coding T.
 # Example: asn_compile "T ::= INTEGER (0..10)" "in integer bundle line 1".
 asn_compile() {
     asn="$1"
     where="$2"
-
-    # Create "INTEGER (1..2)" from "T ::= INTEGER (1..2) -- RMAX=5"
-    short_asn=`echo "$asn" | sed -e 's/ *--.*//;s/RMAX=[0-9]//;'`
-    if [ `echo "$short_asn" | grep -c "::="` = 1 ]; then
-        short_asn=`echo "$short_asn" | sed -e 's/.*::= *//'`
-    fi
 
     test ! -f Makefile.am   # Protection from accidental clobbering
 
@@ -538,14 +600,10 @@ asn_compile() {
     {
     # Keep case-specific text out of shared codec compile commands so ccache
     # can reuse sanitizer-instrumented skeleton objects across bundle cases.
-    echo "ASN1_TEXT = $short_asn"
     echo "ASN_PROGRAM = random-test-driver"
-    echo "ASN_PROGRAM_SRCS = random-test-driver.c"
+    echo "ASN_PROGRAM_SRCS = random-test-driver.c pdu_collection.c"
     echo
     echo "include converter-example.mk"
-    echo
-    echo "random-test-driver.o: random-test-driver.c"
-    printf "\t\$(CC) \$(CFLAGS) \$(DEPFLAGS) -DASN1_TEXT='\$(ASN1_TEXT)' -o \$@ -c \$<\n"
     echo
     echo "${success_marker}: ${abs_top_builddir}/asn1c/asn1c \$(ASN_PROGRAM_SRCS) \\"
     echo "    \$(ASN_MODULE_SRCS) \$(ASN_MODULE_HDRS)"
@@ -610,7 +668,17 @@ test_drive() {
     fi
 }
 
-if echo "$*" | grep ' -- ' > /dev/null; then
+# The historical "<driver> -- <bundle>" form is detected from the argument
+# text. ASN.1 text passed with -t may itself contain a " -- " comment, so a
+# direct -t invocation must never be mistaken for that wrapper form.
+wrapper_form=1
+for arg in "$@"; do
+    if [ "x${arg}" = "x-t" ]; then
+        wrapper_form=0
+        break
+    fi
+done
+if [ "${wrapper_form}" = 1 ] && echo "$*" | grep ' -- ' > /dev/null; then
     TEST_DRIVER=`echo "$*"  | sed -e 's/ -- .*/ -- /g'`
     args=`echo "$*"  | sed -e 's/.* //g'`
     set "${args}"

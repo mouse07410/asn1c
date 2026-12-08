@@ -19,6 +19,7 @@ cat >"$policy_tmp/asn1c/asn1c" <<'EOF'
 #!/bin/sh
 for arg in "$@"; do [ "$arg" != -P ] || exit 0; done
 : >converter-example.mk
+: >pdu_collection.c
 EOF
 cat >"$policy_tmp/test-param-helper" <<'EOF'
 #!/bin/sh
@@ -96,6 +97,36 @@ export POLICY_TYPE='BOOLEAN --RMAX=16385'
 : >"$policy_tmp/phases.args"
 run_policy auto '' 0 0 pass
 [ "$(grep -c -- '-s 16385 -n 8' "$POLICY_LOG.args")" -eq 4 ]
+unset POLICY_TYPE
+
+# Every declared type is a candidate; PDUS= asserts which one is the entry point.
+export POLICY_TYPE='Base ::= VisibleString (SIZE(1..4)) T ::= Base -- PDUS=T'
+: >"$policy_tmp/phases.args"
+run_policy auto '' 0 0 pass
+grep -q -- '-p Base -p T' "$POLICY_LOG.args"
+grep -q -- '-E T' "$POLICY_LOG.args"
+grep -q 'ASN_PROGRAM_SRCS = random-test-driver.c pdu_collection.c' \
+    "$policy_tmp/work/.tmp.random/Makefile"
+unset POLICY_TYPE
+
+# Two entry points are both candidates and both expected.
+export POLICY_TYPE='T ::= INTEGER (0..255) U ::= UTF8String -- PDUS=T,U'
+: >"$policy_tmp/phases.args"
+run_policy auto '' 0 0 pass
+grep -q -- '-p T -p U -E T,U' "$POLICY_LOG.args"
+unset POLICY_TYPE
+
+# A line without an extractable type name is a loud harness failure.
+export POLICY_TYPE='::= INTEGER'
+run_policy auto '' 0 0 fail
+grep -q 'cannot extract a type name' "$policy_tmp/output"
+grep -q '::= INTEGER' "$policy_tmp/output"
+unset POLICY_TYPE
+
+# A PDUS= name that the line does not declare is a loud harness failure.
+export POLICY_TYPE='T ::= INTEGER (0..255) -- PDUS=U'
+run_policy auto '' 0 0 fail
+grep -q 'PDUS=U is not a declared type' "$policy_tmp/output"
 unset POLICY_TYPE
 
 # A sleeping driver must fail promptly and leave no child behind.
