@@ -224,6 +224,7 @@ verify_asn_type() {
                -e 's/.*[[:space:]]\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p'`
     if [ -z "${names}" ]; then
         echo "FAIL: cannot extract a type name from [$asn] ${where}" >&2
+        tests_failed=`expr ${tests_failed} + 1`
         return 1
     fi
 
@@ -240,6 +241,7 @@ verify_asn_type() {
             done
             if [ "${found}" != 1 ]; then
                 echo "FAIL: PDUS=${expected} is not a declared type in [$asn] ${where}" >&2
+                tests_failed=`expr ${tests_failed} + 1`
                 return 1
             fi
         done
