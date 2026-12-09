@@ -21,6 +21,80 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef COMPAT_STDINT_H
+#define COMPAT_STDINT_H
+
+/* 1. Check if the compiler natively supports C99+ or provides <stdint.h> */
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) || \
+    (defined(_MSC_VER) && _MSC_VER >= 1600) || \
+    defined(__GNUC__) || defined(__clang__)
+
+  #include <stdint.h>
+
+/* 2. Fallback for toolchains with __int8 / __int16 / __int32 / __int64 intrinsics */
+#elif defined(_MSC_VER) || defined(__INTEL_COMPILER) || defined(__BORLANDC__) || defined(__WATCOMC__)
+
+  typedef signed __int8      int8_t;
+  typedef unsigned __int8    uint8_t;
+  typedef signed __int16     int16_t;
+  typedef unsigned __int16   uint16_t;
+  typedef signed __int32     int32_t;
+  typedef unsigned __int32   uint32_t;
+  typedef signed __int64     int64_t;
+  typedef unsigned __int64   uint64_t;
+
+  /* Pointer-sized integer types */
+  #if defined(_WIN64) || defined(__x86_64__) || defined(__LP64__)
+    typedef signed __int64   intptr_t;
+    typedef unsigned __int64 uintptr_t;
+  #else
+    typedef signed __int32   intptr_t;
+    typedef unsigned __int32 uintptr_t;
+  #endif /* _WIN64 || __x86_64__ || __LP64__ */
+
+  /* Standard limit macros */
+  #ifndef INT8_MIN
+    #define INT8_MIN   (-127i8 - 1)
+    #define INT8_MAX   127i8
+    #define UINT8_MAX  0xffui8
+    #define INT16_MIN  (-32767i16 - 1)
+    #define INT16_MAX  32767i16
+    #define UINT16_MAX 0xffffui16
+    #define INT32_MIN  (-2147483647i32 - 1)
+    #define INT32_MAX  2147483647i32
+    #define UINT32_MAX 0xffffffffui32
+    #define INT64_MIN  (-9223372036854775807i64 - 1)
+    #define INT64_MAX  9223372036854775807i64
+    #define UINT64_MAX 0xffffffffffffffffui64
+  #endif /* INT8_MIN */
+
+/* 3. Fallback for generic C89 compilers using <limits.h> */
+#else
+  #include <limits.h>
+
+  typedef signed char   int8_t;
+  typedef unsigned char uint8_t;
+
+  #if SHRT_MAX == 32767
+    typedef signed short   int16_t;
+    typedef unsigned short uint16_t;
+  #endif
+
+  #if INT_MAX == 2147483647
+    typedef signed int   int32_t;
+    typedef unsigned int uint32_t;
+  #elif LONG_MAX == 2147483647L
+    typedef signed long   int32_t;
+    typedef unsigned long uint32_t;
+  #endif /* INT_MAX */
+
+  #if defined(LLONG_MAX) && LLONG_MAX == 9223372036854775807LL
+    typedef signed long long   int64_t;
+    typedef unsigned long long uint64_t;
+  #endif /* LLONG_MAX */
+#endif
+
+#endif /* COMPAT_STDINT_H */
 
 #include <asn_application.h>
 #include <INTEGER.h>
