@@ -12,6 +12,36 @@ contstraints that are intended to affect encoding and parsing.
    is equivalent to
         ./check-bundles.sh -t "T ::= INTEGER"
 
+ * A line may declare several types next to each other, which is ordinary
+   ASN.1 and needs no separator. Every declared type is offered to the
+   driver as a candidate; the driver tests each one that asn1c lists as a
+   top-level PDU (an entry point). A type referenced by another type is not
+   a PDU and is only reported as such. For example,
+        T ::= INTEGER (0..255) U ::= UTF8String -- PDUS=T,U
+
+ * The optional PDUS=<name>[,<name>...] annotation asserts the exact set of
+   entry points the case expects. The test fails both when an expected name
+   is not an entry point (or is not even declared) and when an entry point
+   is missing from the list, so a regression that swaps which type is the
+   PDU cannot pass with the same count.
+
+   All annotations of a case must live in the **same** `--` comment, for
+   example `-- PDUS=T,U RMAX=16`, because an ASN.1 comment ends at the next
+   `--`; `-- PDUS=T,U -- RMAX=16` is a syntax error.
+
+   Omitting PDUS= disables the exact-set assertion: only the "no PDU
+   selected" error remains, so a wrong entry point can go unnoticed. A new
+   multi-PDU line should therefore always carry PDUS=.
+
+   Put the annotation in a `--` comment. A string value containing `PDUS=...`
+   does not create an assertion. An explicit annotation or PDU list must
+   contain at least one name.
+
+ * Round-trip and copy checks cover every selected PDU. Corpus generation
+   and fuzzing cover the first selected PDU only, since the
+   random-data/<encoding> layout and fuzz-target discovery name one PDU per
+   case.
+
  * By default, the random value generator attempts to generate values
    limited to very roughly to around 128 bytes. If huge values are desired
    (perhaps due to large constraints), the RMAX=<size> setting can be specified

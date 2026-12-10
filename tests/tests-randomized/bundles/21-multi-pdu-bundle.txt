@@ -1,0 +1,31 @@
+-- Schemas that declare several top-level types. Every declared type that
+-- asn1c considers an entry point is round-tripped, copied and compared.
+-- PDUS= asserts which declared types must be entry points; a type another
+-- type references is correctly not a PDU and must not be tested as one.
+T ::= INTEGER (0..255) U ::= UTF8String (SIZE(1..8)) -- PDUS=T,U
+T ::= BOOLEAN U ::= NULL -- PDUS=T,U
+T ::= ENUMERATED { a, b, c } U ::= RELATIVE-OID -- PDUS=T,U
+T ::= BIT STRING (SIZE(1..8)) U ::= OCTET STRING (SIZE(0..8)) -- PDUS=T,U
+
+-- Constructed pairs, bounded so the new bundle stays cheap.
+T ::= SEQUENCE { a INTEGER (0..255), b BOOLEAN } U ::= CHOICE { i INTEGER (0..255), s UTF8String (SIZE(1..8)) } -- PDUS=T,U
+T ::= SEQUENCE { a INTEGER (0..255), ..., b BOOLEAN OPTIONAL } U ::= SEQUENCE { x INTEGER (0..65535), y NULL } -- PDUS=T,U
+T ::= SET { a INTEGER (0..255) } U ::= SEQUENCE (SIZE(0..4)) OF INTEGER (0..255) -- PDUS=T,U
+
+-- Same context tag and the same field names in two independent PDUs.
+T ::= SEQUENCE { a [1] IMPLICIT INTEGER (0..255), b [1] IMPLICIT BOOLEAN } U ::= SEQUENCE { a [1] IMPLICIT OCTET STRING (SIZE(0..8)), b [1] IMPLICIT INTEGER (0..255) } -- PDUS=T,U
+
+-- One member type shared by two PDUs; the shared type is not itself a PDU.
+T ::= SEQUENCE { s Shared } U ::= SEQUENCE { s Shared, n INTEGER (0..255) } Shared ::= UTF8String (SIZE(1..8)) -- PDUS=T,U
+Shared ::= INTEGER (0..255) T ::= SEQUENCE { s Shared } U ::= SEQUENCE { s Shared, n BOOLEAN } -- PDUS=T,U
+
+-- Types referenced by another type must not be selected as PDUs.
+T ::= INTEGER (0..255) U ::= SEQUENCE { t T } -- PDUS=U
+T ::= INTEGER (0..255) U ::= CHOICE { i T, s UTF8String (SIZE(1..8)) } -- PDUS=U
+T ::= INTEGER (0..255) U ::= T -- PDUS=U
+
+-- A hyphenated top-level name plus a second bounded PDU.
+My-Type ::= UTF8String (SIZE(1..8)) T ::= INTEGER (0..255) -- PDUS=My-Type,T
+
+-- A small default-budget case with two bounded PDUs.
+T ::= SEQUENCE (SIZE(1..3)) OF UTF8String (SIZE(1..4)) U ::= OCTET STRING (SIZE(0..16)) -- PDUS=T,U RMAX=16
