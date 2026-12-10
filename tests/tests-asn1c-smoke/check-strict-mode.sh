@@ -14,16 +14,21 @@ trap 'status=$?; if ((status)); then tail -n 8 "$test_root"/*.log; fi;
     if [[ ${ASN1C_KEEP_STRICT_TEST_OUTPUT:-0} == 1 ]]; then echo "Retained $test_root";
     else rm -rf "$test_root"; fi' EXIT
 
-# Both generation policies are compiled from separate copies of the runtime.
-for policy in default strict; do
+# The standards default, explicit compatibility profile, and strict profile
+# are compiled from separate copies of the runtime.  The compatibility output
+# must remain byte-for-byte identical when selected explicitly.
+for policy in default legacy strict; do
     extra=()
+    if [[ $policy == legacy ]]; then extra=(-flegacy-per-string-size); fi
     if [[ $policy == strict ]]; then extra=(--strict-mode); fi
     mkdir "$test_root/$policy"
     "$asn1c_bin" "${extra[@]}" -S "$source_root/skeletons" \
         -D "$test_root/$policy" "$fixture.asn1" >"$test_root/$policy.log" 2>&1
     "${MAKE:-make}" -C "$test_root/$policy" -f converter-example.mk -j1 \
         CFLAGS="${CFLAGS:--O1 -g} -I." libasncodec.a >>"$test_root/$policy.log" 2>&1
-    "${CC:-cc}" ${CFLAGS:--O1 -g} -I"$test_root/$policy" "$fixture.c" \
+    test_cflags=${CFLAGS:--O1 -g}
+    if [[ $policy == legacy ]]; then test_cflags+=" -DLEGACY_PER_STRING_SIZE"; fi
+    "${CC:-cc}" $test_cflags -I"$test_root/$policy" "$fixture.c" \
         "$test_root/$policy/libasncodec.a" -lm -o "$test_root/$policy/policy-test"
     "$test_root/$policy/policy-test"
 done

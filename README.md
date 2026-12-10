@@ -44,13 +44,17 @@ library. Compatibility warning contributed by <shakespark@gmail.com>.
 
 #### Standards policy
 
-Use `asn1c --strict-mode` (also with `--rust`) to select the standards policy
-for all enabled codecs. It disables the C non-known-multiplier PER SIZE
-compatibility fallback, adds automatic C codec-boundary constraint checks,
-and tightens documented syntax/repertoire allowances. Existing invocations
-retain their compatibility behavior. Regenerate and rebuild both peers when
-changing PER profiles. See [strict-mode behavior and limits](docs/strict-mode.md)
-for format coverage, Rust support limits and streaming/API contracts.
+By default, generated C UPER and APER codecs follow X.691 for `UTF8String`
+and other restricted strings without a known multiplier. Their wire format
+uses an unconstrained octet count. The option `-flegacy-per-string-size`
+restores the v1.5.3 layout for deployments that depend on it. Regenerate and
+rebuild generated code, and configure both peers for the same wire format.
+See [the PER string SIZE migration notes](docs/strict-mode.md#per-string-size).
+
+Use `asn1c --strict-mode` (also with `--rust`) to select the additional standards
+policy for all enabled codecs, including automatic C codec-boundary constraint
+checks and tighter syntax and repertoire checks. See [strict-mode behavior and
+limits](docs/strict-mode.md) for codec coverage, Rust support and API contracts.
 
 #### UTCTime validation
 

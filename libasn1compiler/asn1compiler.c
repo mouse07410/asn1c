@@ -77,7 +77,8 @@ asn1_compile_with_target_diag(asn1p_t *asn, const char *datadir,
 	                                      argv, target)) return -1;
     /* Enforce policy for library callers as well as the command-line driver. */
     if((flags & A1C_STRICT_MODE)
-       && (flags & (A1C_NO_CONSTRAINTS | A1C_TOLERANT_UTC_TIME))) {
+       && (flags & (A1C_NO_CONSTRAINTS | A1C_TOLERANT_UTC_TIME
+                   | A1C_LEGACY_PER_STRING_SIZE))) {
         errno = EINVAL;
         fprintf(stderr, "asn1c: strict mode conflicts with permissive options\n");
         return -1;
@@ -88,6 +89,11 @@ asn1_compile_with_target_diag(asn1p_t *asn, const char *datadir,
 	 */
 	if(asn1c_compile_active) {
 		errno = EBUSY;
+		return -1;
+	}
+	if(target == ASN1C_TARGET_RUST && (flags & A1C_LEGACY_PER_STRING_SIZE)) {
+		errno = EINVAL;
+		fprintf(stderr, "asn1c: legacy PER string SIZE mode is C-only\n");
 		return -1;
 	}
 	asn1c_compile_active = 1;

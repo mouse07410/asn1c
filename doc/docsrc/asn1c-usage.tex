@@ -574,6 +574,10 @@ the external type, supply its ASN.1 definition. }\\
 {\ttfamily -fline-refs} & {\small Include ASN.1 module's line numbers in generated code comments.}\\
 {\ttfamily -fno-constraints} & {\small Do not generate the ASN.1 subtype constraint checking code. This
 may produce a shorter executable.}\\
+{\ttfamily -flegacy-per-string-size} & {\small Generate the C UPER and APER wire layout from v1.5.3 for
+restricted strings such as \texttt{UTF8String}. Default output follows X.691, with an unconstrained
+octet count and no SIZE extension bit for strings without a known multiplier. Use matching generation
+options for both peers. This option conflicts with \texttt{--strict-mode} and \texttt{--rust}.}\\
 {\ttfamily -ftolerant-utc-time} & {\small Preserve legacy permissive UTCTime decoding. See
 \fref{sec:utc-time-validation}.}\\
 {\ttfamily -fno-include-deps} & {\small Do not generate the courtesy \#include lines for non-critical dependencies.}\\

@@ -1,4 +1,9 @@
 Changes since v1.5.3:
+	* Restore X.691 unconstrained octet lengths and omit SIZE extension bits
+	  for non-known-multiplier strings in generated C UPER and APER. Preserve
+	  abstract SIZE validation and provide -flegacy-per-string-size for
+	  deployments that use the v1.5.3 wire layout. Regenerate and rebuild
+	  peers together. Reported by maxidigital in issue #636.
 	* Preserve inline C members when the generator finds no header cycle.
 	  Resolve parameterized references in their ASN.1 module before checking
 	  every specialization emitted into the same header. Regenerate C code

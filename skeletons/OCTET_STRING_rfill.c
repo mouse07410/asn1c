@@ -200,7 +200,7 @@ OCTET_STRING__constraint_accepts(const asn_TYPE_descriptor_t *td,
  * Responsible party: asn1c maintainers. History: added for #582.
  * Example: validate NumericString plus a stricter member constraint.
  */
-static int
+int
 OCTET_STRING__candidate_valid(
     const asn_TYPE_descriptor_t *td,
     const asn_encoding_constraints_t *member_constraints,
