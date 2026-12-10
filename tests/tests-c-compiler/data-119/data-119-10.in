@@ -1,0 +1,9 @@
+<PDU>
+	<ia5-ir>BAZ</ia5-ir>
+	<vs-ir>BAZ</vs-ir>
+	<pr-ir>BAZ</pr-ir>
+	<ns-ir>19</ns-ir>
+	<ut-c>AéBçC€</ut-c>
+	<ut-ce>abcdef</ut-ce>
+	<ut-ir>AZAZ</ut-ir>
+</PDU>

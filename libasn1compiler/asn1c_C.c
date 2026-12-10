@@ -4334,14 +4334,14 @@ emit_member_OER_constraints(arg_t *arg, asn1p_expr_t *expr, const char *pfx,
 /*
  * Purpose: Emit the effective PER size constraint for one generated member.
  * Original source: asn1c C backend PER constraint emitter.
- * Version/date: 2026-11-01.
+ * Version/date: 2026-12-09.
  * Parameters: arg is the output context; expr is the member; etype is its
  *             resolved ASN.1 type.
  * Returns: Zero on success, or -1 if constraint emission fails.
  * Exceptions: None; failures use the compiler's return path.
  * Responsible party: asn1c maintainers.
- * History: Extracted during issue #595 to bound callable-unit size.
- * Example: An unconstrained UTCTime alias retains semi-constrained size.
+ * History: Extracted for #595; the generic SIZE fallback became opt-in for #636.
+ * Example: UTF8String (SIZE(1..24)) gets an unconstrained PER length by default.
  */
 static int
 emit_member_PER_size_constraints(arg_t *arg, asn1p_expr_t *expr,
@@ -4369,16 +4369,12 @@ emit_member_PER_size_constraints(arg_t *arg, asn1p_expr_t *expr,
 	}
 
 	/*
-	 * Compatibility profile: UTF8String (SIZE(lb..ub, ...)) has no PER-visible alphabet
-	 * constraint, but its extensible size constraint is still PER-visible.
-	 * Some inputs are reduced to an unconstrained PER range here, which
-	 * makes the generated APER decoder miss the extension bit and fail to
-	 * decode compatibility-profile messages. X.691 (2021) 30.6 forbids
-	 * this fallback in strict mode. Fall back to the generic constraint
-	 * range only when the PER range has lost the size constraint and there
-	 * is an explicit constraint to recover.
+	 * X.691 (2021) 10.3.7 and 30.6 keep SIZE out of the PER wire layout
+	 * for restricted strings without a known multiplier. The fixer already
+	 * marks these ranges invisible. The explicit legacy option restores
+	 * the v1.5.3 fallback for peers that use its wire layout.
 	 */
-	if(!(arg->flags & A1C_STRICT_MODE)
+	if((arg->flags & A1C_LEGACY_PER_STRING_SIZE)
 	&& (etype & ASN_STRING_MASK)
 	&& expr->combined_constraints
 	&& asn1c_per_range_needs_generic_size_fallback(range)) {
@@ -4393,10 +4389,8 @@ emit_member_PER_size_constraints(arg_t *arg, asn1p_expr_t *expr,
 		&& !(generic_range->left.type == ARE_MIN
 			&& generic_range->right.type == ARE_MAX)) {
 			/*
-			 * The generic constraint range is not produced by
-			 * asn1constraint_compute_PER_range(), so it can still carry
-			 * not_PER_visible even though SIZE(lb..ub, ...) is exactly
-			 * what PER needs for constrained length encoding.
+			 * Reproduce the legacy layout even when the abstract SIZE
+			 * range is marked invisible to standard PER.
 			 */
 			generic_range->not_PER_visible = 0;
 

@@ -186,6 +186,8 @@ enum asn1c_flags {
 	A1C_TOLERANT_UTC_TIME           = 0x2000000000,
 	/* --strict-mode: standards policy shared by all codecs and targets. */
 	A1C_STRICT_MODE                 = 0x4000000000,
+	/* -flegacy-per-string-size: retain the v1.5.3 C PER string SIZE layout. */
+	A1C_LEGACY_PER_STRING_SIZE      = 0x8000000000,
 };
 
 /*

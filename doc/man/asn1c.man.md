@@ -37,10 +37,10 @@ Other types and codec combinations produce a diagnostic until implemented.
 
 --strict-mode
 :   Select the standards policy for all selected codecs and either output
-    target. Disable the C non-known-multiplier PER SIZE compatibility fallback,
-    validate C values at public codec boundaries, and tighten documented syntax
-    and string repertoire allowances. Conflicts with `-fno-constraints`, `-fbless-SIZE`, and
-    `-ftolerant-utc-time`. Regenerate and rebuild when changing profiles.
+    target. Validate C values at public codec boundaries and tighten documented
+    syntax and string repertoire allowances. Conflicts with `-fno-constraints`,
+    `-fbless-SIZE`, `-ftolerant-utc-time`, and `-flegacy-per-string-size`.
+    Regenerate and rebuild when changing profiles.
     Strict C DER verification is one-shot like CER. See `docs/strict-mode.md`
     for the exact format coverage, API contracts and remaining support limits.
 
@@ -158,6 +158,14 @@ cargo check --offline --manifest-path generated/Cargo.toml
 -fno-constraints
 :   Do not generate ASN.1 subtype constraint checking code.
     This may make a shorter executable.
+
+-flegacy-per-string-size
+:   Generate C UPER and APER with the v1.5.3 restricted-string SIZE fallback.
+    By default, the generated code uses the X.691 rule for strings such as
+    `UTF8String`, with an unconstrained octet count and no SIZE extension bit.
+    Use this option when peers require the v1.5.3 layout. Regenerate and
+    rebuild all generated files together. Conflicts with `--strict-mode` and
+    `--rust`.
 
 -ftolerant-utc-time
 :   Keep legacy permissive `UTCTime` decoding. By default, the C runtime and

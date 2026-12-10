@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <string.h>
 #include "asn_internal.h"
+#include "asn_random_fill.h"
 #include "constraints.h"
 #include "aper_support.h"
 #include "N.h"
@@ -12,6 +13,10 @@
 #include "Utf.h"
 #include "Alias.h"
 #include "Ext.h"
+#include "Fixed.h"
+#include "Issue636.h"
+#include "UtfOne.h"
+#include "UtfPrefix.h"
 #include "Tele.h"
 #include "T61.h"
 #include "Video.h"
@@ -34,6 +39,15 @@
 #define STRICT_POLICY 1
 #else
 #define STRICT_POLICY 0
+#endif
+
+/* The legacy compatibility profile is selected by the smoke driver only for
+ * the explicit -flegacy-per-string-size build.  Standards-default generation
+ * follows X.691 30.6 even though the broader runtime policy remains lenient. */
+#ifdef LEGACY_PER_STRING_SIZE
+#define LEGACY_PER_POLICY 1
+#else
+#define LEGACY_PER_POLICY 0
 #endif
 
 /* All public format families, including the DER input alias. */
@@ -119,11 +133,24 @@ check_strings(void) {
     assert(OCTET_STRING_fromBuf(&record.s, "ab", 2) == 0);
     assert(OCTET_STRING_fromBuf(&text, "ab", 2) == 0);
     er = uper_encode_to_buffer(&asn_DEF_T, NULL, &record, bytes, sizeof(bytes));
-    assert(er.encoded == (STRICT_POLICY ? 24 : 22));
-    assert(memcmp(bytes, STRICT_POLICY ? strict : compatible, 3) == 0);
+    assert(er.encoded == (LEGACY_PER_POLICY ? 22 : 24));
+    assert(memcmp(bytes, LEGACY_PER_POLICY ? compatible : strict, 3) == 0);
+
+    /* APER uses the same unconstrained NKM length determinant, with octet
+     * alignment supplied by the codec.  This catches a profile mismatch that
+     * a UPER-only vector would miss. */
+    er = aper_encode_to_buffer(&asn_DEF_T, NULL, &record, bytes, sizeof(bytes));
+    assert(er.encoded == 24);
+    if(LEGACY_PER_POLICY) {
+        const unsigned char aper_compatible[] = {0x08, 'a', 'b'};
+        assert(memcmp(bytes, aper_compatible, sizeof(aper_compatible)) == 0);
+    } else {
+        const unsigned char aper_strict[] = {0x02, 'a', 'b'};
+        assert(memcmp(bytes, aper_strict, sizeof(aper_strict)) == 0);
+    }
 
     /* NKM includes aliases and extensible SIZE, for both PER alignments. */
-    if(STRICT_POLICY) {
+    if(!LEGACY_PER_POLICY) {
         for(i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
             er = uper_encode_to_buffer(roots[i], NULL, &text, bytes, sizeof(bytes));
             assert(er.encoded == 24 && memcmp(bytes, strict, 3) == 0);
@@ -133,6 +160,66 @@ check_strings(void) {
     }
     ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_T, &record);
     ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_Octets, &text);
+}
+
+/* Purpose: Check exact encoding and decode an independent PER vector.
+ * Source: X.691 (2021) §30.6; date: 2026-12-09; owner: asn1c maintainers.
+ * Inputs: syntax and type select the codec; value is the abstract value;
+ * expected and size describe its reference encoding. Returns no value.
+ * Exceptions: assertions on mismatched bytes, consumption or decoded value.
+ * History: issue #636. Example: ACME encodes as 04 41 43 4D 45. */
+static void
+check_string_vector(enum asn_transfer_syntax syntax, const asn_TYPE_descriptor_t *type,
+                    const void *value, const uint8_t *expected, size_t size) {
+    uint8_t bytes[16] = {0};
+    void *decoded = NULL; /* state variable: storage owned by the test. */
+    asn_enc_rval_t encoded = asn_encode_to_buffer(NULL, syntax, type, value, bytes, sizeof(bytes));
+    asn_dec_rval_t result;
+
+    assert(encoded.encoded == (ssize_t)size && memcmp(bytes, expected, size) == 0);
+    result = asn_decode(NULL, syntax, type, &decoded, expected, size);
+    assert(result.code == RC_OK && result.consumed == size && decoded != NULL);
+    assert(type->op->compare_struct(type, value, decoded) == 0);
+    ASN_STRUCT_FREE(*type, decoded);
+}
+
+/* Purpose: Check the issue's bytes, UTF-8 octet counts and APER alignment.
+ * Source: issue #636 and X.691 §30.6; date: 2026-12-09; owner: asn1c maintainers.
+ * Inputs/returns: none. Exceptions: assertions. History: issue #636.
+ * Example: the single character é uses the complete PER bytes 02 C3 A9. */
+static void
+check_issue_636(void) {
+    const uint8_t acme[] = {4, 'A', 'C', 'M', 'E'};
+    const uint8_t legacy_uper[] = {0x1a, 0x0a, 0x1a, 0x6a, 0x28};
+    const uint8_t legacy_aper[] = {0x18, 'A', 'C', 'M', 'E'};
+    const uint8_t unicode[] = {2, 0xc3, 0xa9};
+    const uint8_t prefix_uper[] = {0x80, 0xa0, 0x80};
+    const uint8_t prefix_aper[] = {0x80, 1, 'A'};
+    Issue636_t issue = {0};
+    UtfOne_t one = {0};
+    UtfPrefix_t prefix = {0};
+
+    assert(OCTET_STRING_fromBuf(&issue.s, "ACME", 4) == 0);
+    check_string_vector(ATS_UNALIGNED_BASIC_PER, &asn_DEF_Issue636, &issue,
+                        LEGACY_PER_POLICY ? legacy_uper : acme, sizeof(acme));
+    check_string_vector(ATS_ALIGNED_BASIC_PER, &asn_DEF_Issue636, &issue,
+                        LEGACY_PER_POLICY ? legacy_aper : acme, sizeof(acme));
+    ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_Issue636, &issue);
+
+    assert(OCTET_STRING_fromBuf(&one, "\xc3\xa9", 2) == 0);
+    assert(asn_check_constraints(&asn_DEF_UtfOne, &one, NULL, NULL) == 0);
+    if(!LEGACY_PER_POLICY) {
+        check_string_vector(ATS_UNALIGNED_BASIC_PER, &asn_DEF_UtfOne, &one, unicode, sizeof(unicode));
+        check_string_vector(ATS_ALIGNED_BASIC_PER, &asn_DEF_UtfOne, &one, unicode, sizeof(unicode));
+        prefix.flag = 1;
+        assert(OCTET_STRING_fromBuf(&prefix.s, "A", 1) == 0);
+        check_string_vector(ATS_UNALIGNED_BASIC_PER, &asn_DEF_UtfPrefix, &prefix, prefix_uper, sizeof(prefix_uper));
+        check_string_vector(ATS_ALIGNED_BASIC_PER, &asn_DEF_UtfPrefix, &prefix, prefix_aper, sizeof(prefix_aper));
+        ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_UtfPrefix, &prefix);
+    }
+    assert(OCTET_STRING_fromBuf(&one, "AB", 2) == 0);
+    assert(asn_check_constraints(&asn_DEF_UtfOne, &one, NULL, NULL) == -1);
+    ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_UtfOne, &one);
 }
 
 /* Purpose: Preserve BER flexibility and streaming while checking strict DER.
@@ -436,6 +523,32 @@ check_mutations(void) {
     }
 }
 
+/* Purpose: Ensure random-fill output remains within abstract UTF-8 SIZE rules.
+ * Source: generated UTF8String random-fill regression; date: 2026-12-09.
+ * Inputs/returns: none. Exceptions: assertion failures. Responsible party:
+ * asn1c maintainers. History: issue #636 coverage. Example: fill Utf and T. */
+static void
+check_string_random_fill(void) {
+    unsigned iteration;
+    for(iteration = 0; iteration < 4; ++iteration) {
+        void *value = NULL;
+        int result = asn_random_fill(&asn_DEF_Utf, &value, 64);
+        assert(result == 0 && value != NULL);
+        assert(asn_check_constraints(&asn_DEF_Utf, value, NULL, NULL) == 0);
+        ASN_STRUCT_FREE(asn_DEF_Utf, value);
+        value = NULL;
+        result = asn_random_fill(&asn_DEF_T, &value, 64);
+        assert(result == 0 && value != NULL);
+        assert(asn_check_constraints(&asn_DEF_T, value, NULL, NULL) == 0);
+        ASN_STRUCT_FREE(asn_DEF_T, value);
+        value = NULL;
+        result = asn_random_fill(&asn_DEF_Fixed, &value, 600);
+        assert(result == 0 && value != NULL);
+        assert(asn_check_constraints(&asn_DEF_Fixed, value, NULL, NULL) == 0);
+        ASN_STRUCT_FREE(asn_DEF_Fixed, value);
+    }
+}
+
 /* Purpose: Run strict and compatibility regressions. Source: local smoke tests.
  * Version/date: 2026-11-17; owner: asn1c maintainers. Inputs: none; return: zero.
  * Exceptions: assertion/sanitizer failures. History: strict flag. Example: ./policy-test. */
@@ -444,6 +557,7 @@ main(void) {
     check_boundaries();
     check_direct_calls();
     check_strings();
+    check_issue_636();
     check_framing();
     check_xer();
     check_collections();
@@ -453,5 +567,6 @@ main(void) {
     check_alignment();
     check_decoder_arguments();
     check_mutations();
+    check_string_random_fill();
     return 0;
 }

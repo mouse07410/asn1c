@@ -181,6 +181,11 @@ size_t OCTET_STRING_random_length_constrained(
     const asn_TYPE_descriptor_t *, const asn_encoding_constraints_t *,
     size_t max_length);
 
+/* Validate a random-fill candidate without changing descriptor state. */
+int OCTET_STRING__candidate_valid(
+    const asn_TYPE_descriptor_t *, const asn_encoding_constraints_t *,
+    const OCTET_STRING_t *);
+
 #if !defined(ASN_DISABLE_BER_SUPPORT)
 /*
  * Per-frame parser state for incremental constructed OCTET/BIT STRING values.

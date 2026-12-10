@@ -48,11 +48,10 @@ implemented.
 \-\-strict\-mode
 Select the standards policy for all selected codecs and either output
 target.
-Disable the C non\-known\-multiplier PER SIZE compatibility fallback,
-validate C values at public codec boundaries, and tighten documented
+Validate C values at public codec boundaries and tighten documented
 syntax and string repertoire allowances.
 Conflicts with \f[CR]\-fno\-constraints\f[R], \f[CR]\-fbless\-SIZE\f[R],
-and \f[CR]\-ftolerant\-utc\-time\f[R].
+\f[CR]\-ftolerant\-utc\-time\f[R], and \f[CR]\-flegacy\-per\-string\-size\f[R].
 Regenerate and rebuild when changing profiles.
 Strict C DER verification is one\-shot like CER.
 See \f[CR]docs/strict\-mode.md\f[R] for the exact format coverage, API
@@ -175,6 +174,14 @@ Include ASN.1 module\(aqs line numbers in generated code comments.
 \-fno\-constraints
 Do not generate ASN.1 subtype constraint checking code.
 This may make a shorter executable.
+.TP
+\-flegacy\-per\-string\-size
+Generate C UPER and APER with the v1.5.3 restricted\-string SIZE fallback.
+By default, the generated code uses the X.691 rule for strings such as
+\f[CR]UTF8String\f[R], with an unconstrained octet count and no SIZE extension bit.
+Use this option when peers require the v1.5.3 layout.
+Regenerate and rebuild all generated files together.
+Conflicts with \f[CR]\-\-strict\-mode\f[R] and \f[CR]\-\-rust\f[R].
 .TP
 \-ftolerant\-utc\-time
 Keep legacy permissive \f[CR]UTCTime\f[R] decoding.
