@@ -527,7 +527,7 @@ with the supplied \emph{converter-example.c}.
 The following table summarizes the \cmd{asn1c} command line options.
 
 \renewcommand{\arraystretch}{1.33}
-\begin{longtable}{lp{4in}}
+\begin{longtable}{lp{3.5in}}
 \textbf{Stage Selection Options} & \textbf{Description}\\
 \midrule
 {\ttfamily -E} & {\small Stop after the parsing stage and print the reconstructed ASN.1
@@ -553,6 +553,9 @@ generated project with Cargo.}\\
 {\ttfamily -Wdebug-compiler} & {\small Enable debugging during the actual compile time.}\\  \\
 \textbf{Language Options} & \textbf{Description}\\
 \midrule
+{\ttfamily -{}-strict-mode} & {\small Enable additional standards checks for the selected
+codecs and output target. For C, public codec APIs validate subtype constraints.
+See \fref{sec:standards-policy} for scope and option conflicts.}\\
 {\ttfamily -fbless-SIZE} & {\small Allow SIZE() constraint for INTEGER, ENUMERATED, and other types for which this constraint is normally prohibited by the standard.
 This is a violation of an ASN.1 standard and compiler may fail to produce the meaningful code.}\\
 {\ttfamily -fcompound-names} & {\small Use complex names for C structures. Using complex names prevents
@@ -574,10 +577,9 @@ the external type, supply its ASN.1 definition. }\\
 {\ttfamily -fline-refs} & {\small Include ASN.1 module's line numbers in generated code comments.}\\
 {\ttfamily -fno-constraints} & {\small Do not generate the ASN.1 subtype constraint checking code. This
 may produce a shorter executable.}\\
-{\ttfamily -flegacy-per-string-size} & {\small Generate the C UPER and APER wire layout from v1.5.3 for
-restricted strings such as \texttt{UTF8String}. Default output follows X.691, with an unconstrained
-octet count and no SIZE extension bit for strings without a known multiplier. Use matching generation
-options for both peers. This option conflicts with \texttt{--strict-mode} and \texttt{--rust}.}\\
+{\ttfamily -flegacy-per-string-size} & {\small Restore the v1.5.3 C UPER and APER string
+SIZE layout for peers that rely on it. See \fref{sec:per-string-size} for migration.
+Conflicts with \mbox{\texttt{-{}-strict-mode}} and \mbox{\texttt{-{}-rust}}.}\\
 {\ttfamily -ftolerant-utc-time} & {\small Preserve legacy permissive UTCTime decoding. See
 \fref{sec:utc-time-validation}.}\\
 {\ttfamily -fno-include-deps} & {\small Do not generate the courtesy \#include lines for non-critical dependencies.}\\
@@ -616,11 +618,49 @@ in \texttt{-E} output.}\\
 \renewcommand{\arraystretch}{1}
 
 \clearpage
+\subsection{Standards policy}\label{sec:standards-policy}
+
+\texttt{-{}-strict-mode} enables additional standards checks for the codecs
+selected for C or Rust output. In generated C, the public codec APIs check
+subtype constraints before encoding and after a successful decode. Strict C
+PER decoding also checks zero padding in complete encodings and zero APER
+alignment bits. For Rust, the option applies within the supported codec and
+type subset. It conflicts with \mbox{\texttt{-fno-constraints}},
+\mbox{\texttt{-fbless-SIZE}}, \mbox{\texttt{-ftolerant-utc-time}}, and
+\mbox{\texttt{-flegacy-per-string-size}}.
+
+\subsection{PER string SIZE and compatibility}\label{sec:per-string-size}
+
+Under \href{https://www.itu.int/rec/T-REC-X.691-202102-I/en}{\mbox{ITU-T X.691}}
+clauses~10.3.7 and~30.6, PER encodes \texttt{UTF8String} and other restricted
+strings without a known multiplier using an unconstrained octet count followed
+by the encoded octets, with octet alignment in APER. A fixed or extensible
+\texttt{SIZE} contributes neither a constrained length determinant nor an
+extension bit. This is the default for generated C UPER and APER, including
+when \texttt{-{}-strict-mode} is enabled. Known-multiplier strings such as
+\texttt{IA5String} can still use PER-visible \texttt{SIZE} constraints.
+
+\texttt{SIZE} still limits the abstract ASN.1 value. Under
+\href{https://www.itu.int/rec/T-REC-X.680-202102-I/en}{\mbox{ITU-T X.680}}
+clause~51.5.4, a string's abstract size is measured in characters.
+A single \texttt{é} satisfies \texttt{UTF8String (SIZE(1))} and encodes as
+\texttt{02 C3 A9} in complete UPER and APER. The determinant counts two
+UTF-8 octets. Use
+\api{sec:asn_check_constraints}{asn_check_constraints()} to check the value
+explicitly, or enable automatic C validation with \texttt{-{}-strict-mode}.
+
+Use the C-only \texttt{-flegacy-per-string-size} option when communicating
+with peers that expect the v1.5.3 wire layout. Choose the same layout on
+both peers. Regenerate and rebuild the affected C libraries when changing
+the layout. Rust generation currently rejects restricted character strings
+for UPER and APER.
+
+\clearpage
 \subsection{UTCTime validation}\label{sec:utc-time-validation}
 
 The C runtime and generated Rust BER decoder validate UTCTime syntax, clock
 ranges, and real calendar dates by default, independently of generated subtype constraints.
-The C \texttt{-fno-constraints} option does not disable this check. Strict mode
+The C \texttt{-fno-constraints} option does not disable this check. Default validation
 accepts optional seconds and requires \texttt{Z} or a complete
 \texttt{+hhmm}/\texttt{-hhmm} offset, as described by ITU-T X.680 clauses
 47.2 and 47.3 at \url{https://www.itu.int/rec/T-REC-X.680-202102-I/en}.
@@ -2251,10 +2291,11 @@ or when the data has just been decoded to ensure its validity according
 to some stricter rules.
 
 The \api{sec:asn_check_constraints}{asn_check_constraints()}
-function checks the type for various
-implicit and explicit constraints. It is recommended to use the
-\code{asn_check_constraints()}
-function after each decoding and before each encoding.
+function checks the type for various implicit and explicit constraints.
+Call it after decoding and before encoding when the application performs
+validation explicitly. C output generated with \texttt{-{}-strict-mode}
+performs these checks at public codec boundaries, as described in
+\fref{sec:standards-policy}.
 
 \section{\label{sec:Printing-the-target}Printing the target structure}
 
