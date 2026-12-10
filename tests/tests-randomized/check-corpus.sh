@@ -15,6 +15,20 @@ if [ "$#" -eq 0 ]; then
     exit 1
 fi
 
+# Match the harness's comment filtering with the same helper. It is part of
+# the suite (make test-param-helper); a standalone run must build it too, so a
+# missing or incompatible helper is a loud setup error rather than a silent
+# fallback to the historical strip-from-first-comment behaviour.
+helper="${abs_builddir:-.}/test-param-helper"
+if [ ! -x "$helper" ]; then
+    echo "check-corpus: $helper is missing; run make test-param-helper" >&2
+    exit 1
+fi
+if [ "$("$helper" --strip-comments 'A -- x')" != 'A ' ]; then
+    echo "check-corpus: $helper does not support --strip-comments" >&2
+    exit 1
+fi
+
 # Keep unique case names and logs so repeated runs cannot reuse success markers.
 case_dir=$(mktemp -d .tmp.corpus-cases.XXXXXX)
 run_id=${case_dir##*.}
@@ -32,17 +46,21 @@ for bundle in "$@"; do
     fi
     bundle_no=$((bundle_no + 1))
 
-    # Match the harness's comment filtering and retain each full ASN.1 line.
-    # Each file becomes an Automake test, balancing work across the job budget.
-    awk -v dir="$case_dir" -v run="$run_id" -v bundle="$bundle_no" '
-        { declaration = $0; sub(/--.*/, "", declaration) }
-        declaration ~ /[A-Za-z]/ {
-            path = sprintf("%s/corpus-%s-%03d-L%d.test", dir, run, bundle, NR)
-            print $0 > path
-            close(path)
-            print path
-        }
-    ' "$bundle_path" >>"$case_list"
+    # Retain each full ASN.1 line. Each file becomes an Automake test, which
+    # balances work across the job budget.
+    line_no=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line_no=$((line_no + 1))
+        declaration=$("$helper" --strip-comments "$line")
+        case "$declaration" in
+            *[A-Za-z]*) ;;
+            *) continue ;;
+        esac
+        path=$(printf '%s/corpus-%s-%03d-L%d.test' \
+            "$case_dir" "$run_id" "$bundle_no" "$line_no")
+        printf '%s\n' "$line" >"$path"
+        printf '%s\n' "$path" >>"$case_list"
+    done <"$bundle_path"
 done
 
 # Generated paths contain no whitespace; caller-controlled source paths stay quoted.

@@ -83,10 +83,12 @@ run_bundle_test = p='$<'; \
 # The recursive invocation inherits -j and explicitly disables timed fuzzing.
 .PHONY: check-corpus
 check-corpus: test-param-helper
-	+$(SHELL) $(srcdir)/check-corpus.sh "$(srcdir)" $(TESTS)
+	+abs_builddir="$(abs_builddir)" $(SHELL) $(srcdir)/check-corpus.sh "$(srcdir)" $(TESTS)
 
 # Cheap policy regressions run even when corpus generation is disabled in CI.
-check-local:
+# The mock helper delegates comment stripping to the real helper, so build it.
+check-local: test-param-helper
+	abs_builddir="$(abs_builddir)" \
 	$(SHELL) $(srcdir)/check-corpus-policy.sh "$(abs_srcdir)/check-bundles.sh"
 
 clean-local:

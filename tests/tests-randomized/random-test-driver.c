@@ -70,22 +70,18 @@ static void
 append_pdu_names(const char *list, const char **names, int *count) {
     const char *p = list;
 
-    while(*p) {
+    for(;;) {
         const char *start;
         size_t len;
         char *copy;
 
-        while(*p == ',' || *p == ' ' || *p == '\t') {
-            p++;
-        }
+        p += strspn(p, ", \t");
         if(!*p) {
             break;
         }
         start = p;
-        while(*p && *p != ',' && *p != ' ' && *p != '\t') {
-            p++;
-        }
-        len = p - start;
+        len = strcspn(p, ", \t");
+        p += len;
 
         if(*count >= MAX_PDU_NAMES) {
             fprintf(stderr, "Too many PDU names (at most %d supported)\n",
@@ -122,14 +118,76 @@ name_is_candidate(const char *name) {
 }
 
 /*
+ * Purpose: Find the generated collection entry with the given ASN.1 name.
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+ * Inputs: name is a top-level candidate name. Returns: the matching descriptor,
+ * or NULL when the collection has no such entry. Exceptions: none.
+ * Responsible party: asn1c maintainers. History: extracted from select_pdus().
+ * Example: find_collection_pdu("T").
+ */
+static asn_TYPE_descriptor_t *
+find_collection_pdu(const char *name) {
+    asn_TYPE_descriptor_t **p;
+
+    for(p = asn_pdu_collection; *p; p++) {
+        if(strcmp((*p)->name, name) == 0) {
+            return *p;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Purpose: Report candidates that the generated collection does not expose.
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+ * Inputs: none; candidate_names/candidate_count must be set. Returns: nothing.
+ * Exceptions: none; an unresolved candidate is expected because a referenced
+ * type is legitimately not a top-level PDU. Responsible party: asn1c
+ * maintainers. History: extracted from select_pdus().
+ * Example: after selection, report_unresolved_candidates().
+ */
+static void
+report_unresolved_candidates(void) {
+    for(int i = 0; i < candidate_count; i++) {
+        if(find_collection_pdu(candidate_names[i]) == NULL) {
+            fprintf(stderr,
+                    "Note: \"%s\" is not a top-level PDU in this schema\n",
+                    candidate_names[i]);
+        }
+    }
+}
+
+/*
+ * Purpose: Fail because no candidate resolved to a collection entry.
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+ * Inputs: none; candidate_names/candidate_count must be set. Returns: nothing.
+ * Exceptions: always exits EX_SOFTWARE after naming the candidates.
+ * Responsible party: asn1c maintainers. History: extracted from select_pdus().
+ * Example: report_no_selection().
+ */
+static void
+report_no_selection(void) {
+    fprintf(stderr, "No top-level PDU selected");
+    if(candidate_count) {
+        fprintf(stderr, " for candidate(s)");
+        for(int i = 0; i < candidate_count; i++) {
+            fprintf(stderr, " %s", candidate_names[i]);
+        }
+    }
+    fprintf(stderr, "\n");
+    exit(EX_SOFTWARE);
+}
+
+/*
  * Purpose: Resolve candidate names against the generated PDU collection.
  * Source: multi-PDU randomized coverage. Version/date: 2026-12-07.
  * Inputs: none; candidate_names/candidate_count must be set. Returns:
  * nothing. Exceptions: exits EX_SOFTWARE when no entry point is selected;
  * candidates that match no collection entry are only reported, because a
  * referenced type is legitimately not a top-level PDU. Responsible party:
- * asn1c maintainers. History: initial version. Example: after reading -p
- * names, select_pdus() fills selected_pdus[].
+ * asn1c maintainers. History: initial version; lookup and reporting were
+ * extracted so the selection itself reads as a small collection scan.
+ * Example: after reading -p names, select_pdus() fills selected_pdus[].
  */
 static void
 select_pdus(void) {
@@ -156,31 +214,10 @@ select_pdus(void) {
         }
     }
 
-    for(int i = 0; i < candidate_count; i++) {
-        int found = 0;
-        for(p = asn_pdu_collection; *p; p++) {
-            if(strcmp((*p)->name, candidate_names[i]) == 0) {
-                found = 1;
-                break;
-            }
-        }
-        if(!found) {
-            fprintf(stderr,
-                    "Note: \"%s\" is not a top-level PDU in this schema\n",
-                    candidate_names[i]);
-        }
-    }
+    report_unresolved_candidates();
 
     if(selected_count == 0) {
-        fprintf(stderr, "No top-level PDU selected");
-        if(candidate_count) {
-            fprintf(stderr, " for candidate(s)");
-            for(int i = 0; i < candidate_count; i++) {
-                fprintf(stderr, " %s", candidate_names[i]);
-            }
-        }
-        fprintf(stderr, "\n");
-        exit(EX_SOFTWARE);
+        report_no_selection();
     }
 }
 
@@ -632,46 +669,46 @@ check_copy_op(asn_TYPE_descriptor_t *pdu, enum asn_transfer_syntax syntax,
 }
 
 /*
- * Purpose: Assert that the selected PDUs are exactly the expected PDU set.
- * Source: multi-PDU randomized coverage. Version/date: 2026-12-07.
- * Inputs: none; selection and -E names must already be resolved.
- * Returns: nothing. Exceptions: exits EX_SOFTWARE when an expected name is
- * not a candidate while -p candidates were given, or when the sets differ;
- * both sets are printed on a mismatch. With no -p there is no candidate set,
- * so the expectation is compared against the driver's default selection (the
- * first collection entry) instead. Responsible party: asn1c maintainers.
- * History: initial version; the candidate-membership check became conditional
- * so "-E T" can assert the default selection without a redundant "-p T".
- * Example: after select_pdus(), check_expected_pdus() turns PDUS=T into an
- * assertion.
+ * Purpose: Reject an expected name that was not given as a candidate.
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+ * Inputs: none; expected_names/expected_count and the candidate list are set.
+ * Returns: nothing. Exceptions: exits EX_SOFTWARE on the first name that is
+ * not among the -p candidates. With no -p, "-E Name" asserts what the default
+ * selection is, so the expected names are not drawn from a candidate list and
+ * are accepted; rejecting them here would make the documented default
+ * unreachable. Responsible party: asn1c maintainers. History: extracted from
+ * check_expected_pdus(). Example: check_expected_candidates().
  */
 static void
-check_expected_pdus(void) {
-    int mismatch = 0;
-
-    if(expected_count == 0) {
+check_expected_candidates(void) {
+    if(candidate_count == 0) {
         return;
     }
 
-    /*
-     * "-E Name" without "-p" asserts what the default selection is, so the
-     * expected names are not drawn from a candidate list to compare against.
-     * Rejecting them here would make the documented default unreachable.
-     */
-    if(candidate_count != 0) {
-        for(int i = 0; i < expected_count; i++) {
-            if(!name_is_candidate(expected_names[i])) {
-                fprintf(stderr,
-                        "-E %s: not among the candidate (-p) PDU names\n",
-                        expected_names[i]);
-                exit(EX_SOFTWARE);
-            }
+    for(int i = 0; i < expected_count; i++) {
+        if(!name_is_candidate(expected_names[i])) {
+            fprintf(stderr,
+                    "-E %s: not among the candidate (-p) PDU names\n",
+                    expected_names[i]);
+            exit(EX_SOFTWARE);
         }
     }
+}
 
+/*
+ * Purpose: Compare the selected PDU set with the expected PDU set.
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+ * Inputs: none; selection and -E names must already be resolved. Returns:
+ * non-zero when the two sets are equal, zero when any name is only in one of
+ * them. Exceptions: none. Responsible party: asn1c maintainers. History:
+ * extracted from check_expected_pdus(). Example:
+ * expected_set_matches_selection().
+ */
+static int
+expected_set_matches_selection(void) {
     for(int i = 0; i < expected_count; i++) {
         if(!pdu_is_selected(expected_names[i])) {
-            mismatch = 1;
+            return 0;
         }
     }
     for(int i = 0; i < selected_count; i++) {
@@ -683,22 +720,60 @@ check_expected_pdus(void) {
             }
         }
         if(!found) {
-            mismatch = 1;
+            return 0;
         }
     }
+    return 1;
+}
 
-    if(mismatch) {
-        fprintf(stderr, "PDU set mismatch:\n");
-        fprintf(stderr, "  selected:");
-        for(int i = 0; i < selected_count; i++) {
-            fprintf(stderr, " %s", selected_pdus[i]->name);
-        }
-        fprintf(stderr, "\n  expected:");
-        for(int i = 0; i < expected_count; i++) {
-            fprintf(stderr, " %s", expected_names[i]);
-        }
-        fprintf(stderr, "\n");
-        exit(EX_SOFTWARE);
+/*
+ * Purpose: Report both PDU sets after a set comparison failed.
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+ * Inputs: none; selection and -E names must already be resolved. Returns:
+ * nothing. Exceptions: always exits EX_SOFTWARE after printing both sets.
+ * Responsible party: asn1c maintainers. History: extracted from
+ * check_expected_pdus(). Example: report_pdu_set_mismatch().
+ */
+static void
+report_pdu_set_mismatch(void) {
+    fprintf(stderr, "PDU set mismatch:\n");
+    fprintf(stderr, "  selected:");
+    for(int i = 0; i < selected_count; i++) {
+        fprintf(stderr, " %s", selected_pdus[i]->name);
+    }
+    fprintf(stderr, "\n  expected:");
+    for(int i = 0; i < expected_count; i++) {
+        fprintf(stderr, " %s", expected_names[i]);
+    }
+    fprintf(stderr, "\n");
+    exit(EX_SOFTWARE);
+}
+
+/*
+ * Purpose: Assert that the selected PDUs are exactly the expected PDU set.
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-07.
+ * Inputs: none; selection and -E names must already be resolved.
+ * Returns: nothing. Exceptions: exits EX_SOFTWARE when an expected name is
+ * not a candidate while -p candidates were given, or when the sets differ;
+ * both sets are printed on a mismatch. With no -p there is no candidate set,
+ * so the expectation is compared against the driver's default selection (the
+ * first collection entry) instead. Responsible party: asn1c maintainers.
+ * History: initial version; the candidate-membership check became conditional
+ * so "-E T" can assert the default selection without a redundant "-p T";
+ * validation, comparison and reporting were extracted so this function only
+ * states the two checks. Example: after select_pdus(), check_expected_pdus()
+ * turns PDUS=T into an assertion.
+ */
+static void
+check_expected_pdus(void) {
+    if(expected_count == 0) {
+        return;
+    }
+
+    check_expected_candidates();
+
+    if(!expected_set_matches_selection()) {
+        report_pdu_set_mismatch();
     }
 }
 

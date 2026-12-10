@@ -19,11 +19,23 @@ cat >"$policy_tmp/asn1c/asn1c" <<'EOF'
 #!/bin/sh
 for arg in "$@"; do [ "$arg" != -P ] || exit 0; done
 : >converter-example.mk
-: >pdu_collection.c
+case " $* " in
+    *" -pdu=all "*|*" -pdu=auto "*) : >pdu_collection.c ;;
+    *" -pdu="*)
+        # A single -pdu=Type does not emit pdu_collection.c; the harness does.
+        ;;
+    *) : >pdu_collection.c ;;
+esac
 EOF
-cat >"$policy_tmp/test-param-helper" <<'EOF'
+# The mock only overrides the RMAX lookup; comment stripping must be the real
+# helper, which is built in abs_builddir (the source dir in a VPATH build).
+real_helper="${abs_builddir:-$(dirname "$harness")}/test-param-helper"
+cat >"$policy_tmp/test-param-helper" <<EOF
 #!/bin/sh
-case "$3" in *RMAX=16385*) echo 16385 ;; *) echo 128 ;; esac
+if [ "\$1" = --strip-comments ]; then
+    exec "$real_helper" "\$@"
+fi
+case "\$3" in *RMAX=16385*) echo 16385 ;; *) echo 128 ;; esac
 EOF
 cat >"$policy_tmp/make" <<'EOF'
 #!/bin/sh
@@ -78,7 +90,13 @@ run_policy() {
     [ "$(grep -c '^fuzz$' "$POLICY_LOG" || :)" -eq "$fuzzes" ]
     if [ "$expected" = pass ]; then
         executions=2
-        if [ -n "${POLICY_M32:-}" ]; then executions=4; fi
+        for arg in "$@"; do
+            # Explicit --asn1c flags replace test_drive's two default modes.
+            case "$arg" in --asn1c) executions=1 ;; esac
+        done
+        if [ -n "${POLICY_M32:-}" ]; then
+            executions=$((executions * 2))
+        fi
         [ "$(grep -c '^roundtrip$' "$POLICY_LOG")" -eq "$executions" ]
         [ "$(grep -c '^copy$' "$POLICY_LOG")" -eq "$executions" ]
     fi
@@ -114,6 +132,23 @@ export POLICY_TYPE='T ::= INTEGER (0..255) U ::= UTF8String -- PDUS=T,U'
 : >"$policy_tmp/phases.args"
 run_policy auto '' 0 0 pass
 grep -q -- '-p T -p U -E T,U' "$POLICY_LOG.args"
+unset POLICY_TYPE
+
+# A closed comment between declarations must not hide the second type.
+export POLICY_TYPE='T ::= INTEGER (0..255) -- explanation -- U ::= UTF8String'
+: >"$policy_tmp/phases.args"
+run_policy auto '' 0 0 pass
+grep -q -- '-p T -p U' "$POLICY_LOG.args"
+unset POLICY_TYPE
+
+# A single -pdu=Type makes asn1c omit the collection; the harness supplies it.
+export POLICY_TYPE='T ::= INTEGER (0..255)'
+: >"$policy_tmp/phases.args"
+run_policy auto '' 0 0 pass --asn1c -pdu=T
+grep -q -- '-p T' "$POLICY_LOG.args"
+grep -q '^extern asn_TYPE_descriptor_t asn_DEF_T;' \
+    "$policy_tmp/work/.tmp.random/pdu_collection.c"
+grep -q '&asn_DEF_T' "$policy_tmp/work/.tmp.random/pdu_collection.c"
 unset POLICY_TYPE
 
 # A line without an extractable type name is a loud harness failure.
@@ -174,6 +209,18 @@ printf '%s' 'INTEGER (0..10)' >>"$policy_tmp/mixed.txt"
 grep -q 'GENERATE_CORPUS=yes LIBFUZZER_CFLAGS= TESTS=' "$POLICY_LOG.make"
 split_files=$(find "$policy_tmp/work" -name 'corpus-*.test')
 [ "$(printf '%s\n' "$split_files" | wc -l)" -eq 2 ]
+
+# With the helper available, a declaration after a closed comment is still a
+# case; the historical strip would drop the whole line.
+mkdir -p "$policy_tmp/work-closed"
+printf '%s\n' '-- x -- T ::= INTEGER' >"$policy_tmp/closed.txt"
+(cd "$policy_tmp/work-closed" && MAKE="$policy_tmp/make" \
+    abs_builddir="$policy_tmp" sh "$splitter" "$policy_tmp" closed.txt) \
+    >"$policy_tmp/split.log" 2>&1
+closed_count=$(find "$policy_tmp/work-closed" -name 'corpus-*.test' | wc -l)
+[ "$closed_count" -eq 1 ]
+closed_file=$(find "$policy_tmp/work-closed" -name 'corpus-*.test')
+grep -q -- '-- x -- T ::= INTEGER' "$closed_file"
 if (cd "$policy_tmp/work" && sh "$splitter" "$policy_tmp" missing.txt) \
     >"$policy_tmp/split.log" 2>&1; then
     echo "Missing bundle unexpectedly passed" >&2

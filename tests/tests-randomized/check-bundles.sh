@@ -188,7 +188,7 @@ verify_asn_types_in_file() {
       line=0
       while read asn; do
         line=`expr ${line} + 1`
-        if echo "$asn" | sed -e 's/--.*//;' | grep -vi "[A-Z]" > /dev/null; then
+        if strip_comments "$asn" | grep -vi "[A-Z]" > /dev/null; then
             # Ignore lines consisting of just comments.
             continue;
         fi
@@ -219,7 +219,8 @@ verify_asn_type() {
 
     # Extract every declared type name. Adjacent declarations on one line are
     # ordinary ASN.1 and are the supported multi-PDU form, so scan all of them.
-    names=`printf '%s' "$asn" | sed 's/--.*//' | tr '=' '\n' |
+    # Comments are stripped first, but PDUS= is read from the original line.
+    names=`strip_comments "$asn" | tr '=' '\n' |
         sed -n -e 's/^[[:space:]]*\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p' \
                -e 's/.*[[:space:]]\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p'`
     if [ -z "${names}" ]; then
@@ -330,6 +331,19 @@ get_param() {
     asn="$3"
 
     "${abs_builddir}/test-param-helper" "${param}" "${default}" "${asn}"
+}
+
+# Purpose: Remove ASN.1 comments while keeping quoted strings and code intact.
+# Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+# Inputs: $1 is ASN.1 text, possibly with several declarations and comments.
+# Returns: the text with "--" ... "--" comments dropped; a comment without a
+# closing "--" runs to the end of the line. Exceptions: none; the helper is
+# built by the suite. Responsible party: asn1c maintainers. History: the old
+# "sed 's/--.*//'" dropped everything after a closed comment, hiding the
+# declarations that followed it.
+# Example: strip_comments 'T ::= INTEGER -- x -- U ::= UTF8String'.
+strip_comments() {
+    "${abs_builddir}/test-param-helper" --strip-comments "$1"
 }
 
 # Purpose: Compile one case, verify round trips/copies, and optionally create seeds/fuzz.
@@ -566,6 +580,45 @@ asn1c_invoke() {
     fi
 }
 
+# Purpose: Write the PDU collection asn1c omits for a single "-pdu=Type".
+# Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
+# Inputs: none; reads the -pdu=NAME[,NAME...] flag from asn1c_flags.
+# Returns: zero after writing pdu_collection.c; non-zero when no usable
+# -pdu= name was given. Exceptions: none; generation errors are returned.
+# Responsible party: asn1c maintainers. History: with exactly one -pdu= type
+# asn1c does not emit pdu_collection.c, but the driver now links it as a
+# program source, so the harness supplies the same zero-terminated array.
+# Example: --asn1c -pdu=T produces "&asn_DEF_T".
+generate_pdu_collection() {
+    pdu_spec=""
+    for flag in ${asn1c_flags}; do
+        case "${flag}" in
+            -pdu=*) pdu_spec="${flag#-pdu=}" ;;
+        esac
+    done
+
+    case "${pdu_spec}" in
+        ""|all|auto)
+            echo "asn1c did not generate pdu_collection.c" >&2
+            return 1
+            ;;
+    esac
+
+    {
+        echo '#include <asn_application.h>'
+        for name in `printf '%s' "${pdu_spec}" | tr ',' ' '`; do
+            cname=`printf '%s' "${name}" | tr '-' '_'`
+            echo "extern asn_TYPE_descriptor_t asn_DEF_${cname};"
+        done
+        printf 'asn_TYPE_descriptor_t *asn_pdu_collection[] = {'
+        for name in `printf '%s' "${pdu_spec}" | tr ',' ' '`; do
+            cname=`printf '%s' "${name}" | tr '-' '_'`
+            printf ' &asn_DEF_%s,' "${cname}"
+        done
+        printf ' 0 };\n'
+    } > pdu_collection.c
+}
+
 # Purpose: Generate the per-case ASN.1 project and its randomized-test Makefile.
 # Original source: The asn1c randomized test driver.
 # Version: 2026-12-07, multi-PDU driver with the generated PDU collection.
@@ -577,6 +630,7 @@ asn1c_invoke() {
 # Author: asn1c maintainers.
 # History: Updated on 2026-07-17 to keep case-specific flags off shared codec objects.
 #   Updated to compile pdu_collection.c as a program source instead of hard-coding T.
+#   Updated 2026-12-09 to synthesize the collection that -pdu=Type omits.
 # Example: asn_compile "T ::= INTEGER (0..10)" "in integer bundle line 1".
 asn_compile() {
     asn="$1"
@@ -584,9 +638,16 @@ asn_compile() {
 
     test ! -f Makefile.am   # Protection from accidental clobbering
 
+    # Single-PDU mode does not rewrite the collection, so drop any stale copy
+    # before asn1c runs and regenerate it below only when it is still absent.
+    rm -f pdu_collection.c
     asn1c_invoke "test.asn1" "$asn" "$where" "-flink-skeletons"
     if [ $? != 0 ]; then
         return 1
+    fi
+
+    if [ ! -f pdu_collection.c ]; then
+        generate_pdu_collection || return 1
     fi
 
     rm -f converter-example.c
