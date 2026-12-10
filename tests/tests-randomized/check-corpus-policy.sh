@@ -17,12 +17,22 @@ cp "$harness" "$policy_tmp/harness.sh"
 # Simulate only the generated-project interfaces consumed by the real harness.
 cat >"$policy_tmp/asn1c/asn1c" <<'EOF'
 #!/bin/sh
-for arg in "$@"; do [ "$arg" != -P ] || exit 0; done
+prefix=
+pdu=
+for arg in "$@"; do
+    case "$arg" in
+        -P) exit 0 ;;
+        -fprefix=*) prefix=${arg#-fprefix=} ;;
+        -pdu=*) pdu=${arg#-pdu=} ;;
+    esac
+done
 : >converter-example.mk
 case " $* " in
     *" -pdu=all "*|*" -pdu=auto "*) : >pdu_collection.c ;;
     *" -pdu="*)
-        # A single -pdu=Type does not emit pdu_collection.c; the harness does.
+        # A single explicit PDU is reported in the converter's CFLAGS.
+        cname=$(printf '%s' "$pdu" | tr '-' '_')
+        printf 'CFLAGS += $(ASN_MODULE_CFLAGS) -DPDU=%s%s -I.\n' "$prefix" "$cname" >converter-example.mk
         ;;
     *) : >pdu_collection.c ;;
 esac
@@ -32,9 +42,9 @@ EOF
 real_helper="${abs_builddir:-$(dirname "$harness")}/test-param-helper"
 cat >"$policy_tmp/test-param-helper" <<EOF
 #!/bin/sh
-if [ "\$1" = --strip-comments ]; then
-    exec "$real_helper" "\$@"
-fi
+case "\$1" in
+    --strip-comments|--extract-pdus|--mask-comments-and-strings) exec "$real_helper" "\$@" ;;
+esac
 case "\$3" in *RMAX=16385*) echo 16385 ;; *) echo 128 ;; esac
 EOF
 cat >"$policy_tmp/make" <<'EOF'
@@ -65,6 +75,15 @@ case "$*" in
 esac
 EOF
 chmod +x "$policy_tmp/asn1c/asn1c" "$policy_tmp/test-param-helper" "$policy_tmp/make"
+
+# Exercise the real scanner on quoted markers, closed comments, and empty lists.
+quoted_pdus=$("$real_helper" --extract-pdus 'T ::= VisibleString ("PDUS=U") -- PDUS=T')
+[ "$quoted_pdus" = T ]
+stripped=$("$real_helper" --strip-comments 'T ::= INTEGER-- x --U ::= BOOLEAN')
+[ "$stripped" = 'T ::= INTEGER U ::= BOOLEAN' ]
+status=0
+"$real_helper" --extract-pdus 'T ::= INTEGER -- PDUS=,' || status=$?
+[ "$status" -eq 65 ]
 
 # Purpose: Execute one policy combination and assert its phases and exit status.
 # Source/version: this regression, 2026-10-12. Inputs: policy, flags, expected
@@ -141,6 +160,21 @@ run_policy auto '' 0 0 pass
 grep -q -- '-p T -p U' "$POLICY_LOG.args"
 unset POLICY_TYPE
 
+# Quoted assignment and annotation text must not reach the generated driver.
+export POLICY_TYPE='T ::= VisibleString (FROM ("U ::= PDUS=X"))'
+: >"$policy_tmp/phases.args"
+run_policy auto '' 0 0 pass
+grep -q -- '-p T -[cy]$' "$POLICY_LOG.args"
+if grep -q -e '-p U' -e '-E ' "$POLICY_LOG.args"; then exit 1; fi
+unset POLICY_TYPE
+
+# C-style comments can contain fake declarations and nested comments.
+export POLICY_TYPE='T ::= INTEGER/* U ::= BOOLEAN /* PDUS=X */ x */U ::= BOOLEAN -- PDUS=T,U--'
+: >"$policy_tmp/phases.args"
+run_policy auto '' 0 0 pass
+grep -q -- '-p T -p U -E T,U -[cy]$' "$POLICY_LOG.args"
+unset POLICY_TYPE
+
 # A single -pdu=Type makes asn1c omit the collection; the harness supplies it.
 export POLICY_TYPE='T ::= INTEGER (0..255)'
 : >"$policy_tmp/phases.args"
@@ -149,6 +183,18 @@ grep -q -- '-p T' "$POLICY_LOG.args"
 grep -q '^extern asn_TYPE_descriptor_t asn_DEF_T;' \
     "$policy_tmp/work/.tmp.random/pdu_collection.c"
 grep -q '&asn_DEF_T' "$policy_tmp/work/.tmp.random/pdu_collection.c"
+unset POLICY_TYPE
+
+# The converter definition already includes the type prefix and C spelling.
+export POLICY_TYPE='My-Type ::= INTEGER (0..255)'
+run_policy auto '' 0 0 pass --asn1c -fprefix=Prefix_ --asn1c -pdu=My-Type
+grep -q '&asn_DEF_Prefix_My_Type' "$policy_tmp/work/.tmp.random/pdu_collection.c"
+unset POLICY_TYPE
+
+# An annotation with no names may never bypass the expected-set assertion.
+export POLICY_TYPE='T ::= INTEGER -- PDUS=,'
+run_policy auto '' 0 0 fail
+grep -q 'cannot read PDUS= annotation' "$policy_tmp/output"
 unset POLICY_TYPE
 
 # A line without an extractable type name is a loud harness failure.

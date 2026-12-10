@@ -59,28 +59,32 @@ static int selected_count;
 
 /*
  * Purpose: Append the comma- or space-separated names in a list to an array.
- * Source: multi-PDU randomized coverage. Version/date: 2026-12-07.
- * Inputs: list is the text to split; names/count are the accumulated array.
- * Returns: nothing. Exceptions: exits EX_SOFTWARE when the array is full and
- * EX_OSERR when a name cannot be allocated. Responsible party: asn1c
- * maintainers. History: initial version. Example: append_pdu_names("T,U",
- * candidate_names, &candidate_count).
+ * Source: multi-PDU randomized coverage. Version/date: 2026-12-10.
+ * Inputs: list is the text to split; names/count are the accumulated array;
+ * option names the caller in diagnostics.
+ * Returns: nothing. Exceptions: exits EX_USAGE for an empty list, EX_SOFTWARE
+ * when the array is full and EX_OSERR when a name cannot be allocated.
+ * Responsible party: asn1c maintainers. History: reject empty lists. Example: append_pdu_names("T,U",
+ * candidate_names, &candidate_count, "-p").
  */
 static void
-append_pdu_names(const char *list, const char **names, int *count) {
+append_pdu_names(const char *list, const char **names, int *count,
+                 const char *option) {
+    const char delimiters[] = ", \t\r\n\f\v";
     const char *p = list;
+    int initial_count = *count;
 
     for(;;) {
         const char *start;
         size_t len;
         char *copy;
 
-        p += strspn(p, ", \t");
+        p += strspn(p, delimiters);
         if(!*p) {
             break;
         }
         start = p;
-        len = strcspn(p, ", \t");
+        len = strcspn(p, delimiters);
         p += len;
 
         if(*count >= MAX_PDU_NAMES) {
@@ -96,6 +100,11 @@ append_pdu_names(const char *list, const char **names, int *count) {
         memcpy(copy, start, len);
         copy[len] = '\0';
         names[(*count)++] = copy;
+    }
+
+    if(*count == initial_count) {
+        fprintf(stderr, "%s requires at least one PDU name\n", option);
+        exit(EX_USAGE);
     }
 }
 
@@ -240,17 +249,10 @@ static void __attribute__((constructor)) initialize() {
                 "environment variable.\n");
         exit(EX_UNAVAILABLE);
     }
-    if(pdu_names && !*pdu_names) {
-        /*
-         * An empty ASN1_PDU is a generation bug, not "use the default": the
-         * generated fuzz target always names its PDU, so an empty value would
-         * silently fuzz the first collection entry instead of the intended one.
-         */
-        fprintf(stderr, "ASN1_PDU requires a non-empty PDU name\n");
-        exit(EX_USAGE);
-    }
+    /* An explicitly supplied list must name at least one PDU. */
     if(pdu_names) {
-        append_pdu_names(pdu_names, candidate_names, &candidate_count);
+        append_pdu_names(pdu_names, candidate_names, &candidate_count,
+                         "ASN1_PDU");
     }
     select_pdus();
     /*
@@ -808,11 +810,7 @@ int main(int argc, char **argv) {
             }
             break;
         case 'E':
-            if(!*optarg) {
-                fprintf(stderr, "-E requires a non-empty PDU name\n");
-                exit(EX_USAGE);
-            }
-            append_pdu_names(optarg, expected_names, &expected_count);
+            append_pdu_names(optarg, expected_names, &expected_count, "-E");
             break;
         case 'g':
             mode = MODE_GENERATE_RANDOM_DATA;
@@ -829,11 +827,7 @@ int main(int argc, char **argv) {
             }
             break;
         case 'p':
-            if(!*optarg) {
-                fprintf(stderr, "-p requires a non-empty PDU name\n");
-                exit(EX_USAGE);
-            }
-            append_pdu_names(optarg, candidate_names, &candidate_count);
+            append_pdu_names(optarg, candidate_names, &candidate_count, "-p");
             break;
         case 's':
             if(atoi(optarg) <= 0) {

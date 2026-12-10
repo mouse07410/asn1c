@@ -186,7 +186,7 @@ verify_asn_types_in_file() {
       fi
 
       line=0
-      while read asn; do
+      while IFS= read -r asn || [ -n "$asn" ]; do
         line=`expr ${line} + 1`
         if strip_comments "$asn" | grep -vi "[A-Z]" > /dev/null; then
             # Ignore lines consisting of just comments.
@@ -212,17 +212,21 @@ verify_asn_type() {
     shift 3
     test "x$asn" != "x" || usage
 
-    if echo "$asn" | grep -v "::=" > /dev/null; then
-        asn="T ::= $asn"
+    if ! code=$("${abs_builddir}/test-param-helper" --mask-comments-and-strings "$asn"); then
+        echo "FAIL: cannot scan ASN.1 in [$asn] ${where}" >&2
+        tests_failed=$((tests_failed + 1))
+        return 1
     fi
+    case "$code" in
+        *::=*) ;;
+        *) asn="T ::= $asn"; code="T ::= $code" ;;
+    esac
     echo "Testing [$asn] ${where}"
 
-    # Extract every declared type name. Adjacent declarations on one line are
-    # ordinary ASN.1 and are the supported multi-PDU form, so scan all of them.
-    # Comments are stripped first, but PDUS= is read from the original line.
-    names=`strip_comments "$asn" | tr '=' '\n' |
-        sed -n -e 's/^[[:space:]]*\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p' \
-               -e 's/.*[[:space:]]\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p'`
+    # Scan every declaration on the line after masking comments and quoted strings.
+    names=$(printf '%s\n' "$code" | tr '=' '\n' |
+        sed -n -e 's/^\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p' \
+               -e 's/.*[^A-Za-z0-9_-]\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*::$/\1/p')
     if [ -z "${names}" ]; then
         echo "FAIL: cannot extract a type name from [$asn] ${where}" >&2
         tests_failed=`expr ${tests_failed} + 1`
@@ -230,7 +234,11 @@ verify_asn_type() {
     fi
 
     # A line may assert which declared types are entry points: -- PDUS=T,U
-    pdus=`printf '%s' "$asn" | sed -n 's/.*PDUS=\([A-Za-z0-9_,-]*\).*/\1/p'`
+    if ! pdus=$("${abs_builddir}/test-param-helper" --extract-pdus "$asn"); then
+        echo "FAIL: cannot read PDUS= annotation in [$asn] ${where}" >&2
+        tests_failed=$((tests_failed + 1))
+        return 1
+    fi
     if [ -n "${pdus}" ]; then
         for expected in `printf '%s' "${pdus}" | tr ',' ' '`; do
             found=0
@@ -580,42 +588,26 @@ asn1c_invoke() {
     fi
 }
 
-# Purpose: Write the PDU collection asn1c omits for a single "-pdu=Type".
-# Source: multi-PDU randomized coverage. Version/date: 2026-12-09.
-# Inputs: none; reads the -pdu=NAME[,NAME...] flag from asn1c_flags.
-# Returns: zero after writing pdu_collection.c; non-zero when no usable
-# -pdu= name was given. Exceptions: none; generation errors are returned.
-# Responsible party: asn1c maintainers. History: with exactly one -pdu= type
-# asn1c does not emit pdu_collection.c, but the driver now links it as a
-# program source, so the harness supplies the same zero-terminated array.
-# Example: --asn1c -pdu=T produces "&asn_DEF_T".
+# Purpose: Write the PDU collection omitted for a single explicit -pdu=Type.
+# Source: randomized test harness, PR #635. Version/date: 2026-12-10.
+# Inputs: compiler-produced converter-example.mk in the case directory.
+# Returns: zero on success, nonzero on bad generator output or a write failure.
+# Exceptions: none. Responsible party: asn1c maintainers.
+# History: use the generator's -DPDU spelling, including prefixes and hyphens.
+# Example: -DPDU=Prefix_My_Type produces an entry for asn_DEF_Prefix_My_Type.
 generate_pdu_collection() {
-    pdu_spec=""
-    for flag in ${asn1c_flags}; do
-        case "${flag}" in
-            -pdu=*) pdu_spec="${flag#-pdu=}" ;;
-        esac
-    done
-
-    case "${pdu_spec}" in
-        ""|all|auto)
-            echo "asn1c did not generate pdu_collection.c" >&2
+    cname=$(sed -n 's/^CFLAGS += .* -DPDU=\([A-Za-z_][A-Za-z_0-9]*\) .*/\1/p' converter-example.mk)
+    case "$cname" in
+        ''|*[!A-Za-z_0-9]*)
+            echo "asn1c produced neither pdu_collection.c nor a single PDU definition" >&2
             return 1
             ;;
     esac
 
     {
-        echo '#include <asn_application.h>'
-        for name in `printf '%s' "${pdu_spec}" | tr ',' ' '`; do
-            cname=`printf '%s' "${name}" | tr '-' '_'`
-            echo "extern asn_TYPE_descriptor_t asn_DEF_${cname};"
-        done
-        printf 'asn_TYPE_descriptor_t *asn_pdu_collection[] = {'
-        for name in `printf '%s' "${pdu_spec}" | tr ',' ' '`; do
-            cname=`printf '%s' "${name}" | tr '-' '_'`
-            printf ' &asn_DEF_%s,' "${cname}"
-        done
-        printf ' 0 };\n'
+        printf '#include <asn_application.h>\n'
+        printf 'extern asn_TYPE_descriptor_t asn_DEF_%s;\n' "$cname"
+        printf 'asn_TYPE_descriptor_t *asn_pdu_collection[] = { &asn_DEF_%s, 0 };\n' "$cname"
     } > pdu_collection.c
 }
 
@@ -771,7 +763,9 @@ while :; do
 
             test_drive verify_asn_types_in_file "$@"
 
-            touch "${RNDTEMP}/${success_marker}"
+            if [ "$tests_failed" = 0 ] && [ "$tests_succeeded" != 0 ]; then
+                touch "${RNDTEMP}/${success_marker}"
+            fi
 
             break
             ;;

@@ -59,6 +59,7 @@ TESTS += bundles/21-multi-pdu-bundle.txt
 EXTRA_DIST =                    \
     check-corpus.sh             \
     check-corpus-policy.sh      \
+    check-pdu-options.sh        \
     random-test-driver.c        \
     $(srcdir)/bundles/README    \
     $(srcdir)/bundles/*.txt
@@ -90,6 +91,10 @@ check-corpus: test-param-helper
 check-local: test-param-helper
 	abs_builddir="$(abs_builddir)" \
 	$(SHELL) $(srcdir)/check-corpus-policy.sh "$(abs_srcdir)/check-bundles.sh"
+	+CC="$(CC)" MAKE="$(MAKE)" CFLAGS="$(TESTSUITE_CFLAGS) $(CFLAGS)" \
+	LDFLAGS="$(LDFLAGS)" ASAN_ENV_FLAGS="@ASAN_ENV_FLAGS@" \
+	$(SHELL) "$(srcdir)/check-pdu-options.sh" "$(abs_srcdir)" "$(abs_builddir)" \
+	    "$(abs_top_srcdir)" "$(abs_top_builddir)"
 
 clean-local:
 	rm -rf .tmp.*

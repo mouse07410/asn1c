@@ -1,4 +1,7 @@
 Changes since v1.5.3:
+	* Exercise multiple top-level ASN.1 types in the randomized C suite.
+	  Verify the expected PDU set, preserve single-PDU selection, and
+	  reject malformed PDU lists and bundle annotations (PR #635, mr-j0nes).
 	* Restore X.691 unconstrained octet lengths and omit SIZE extension bits
 	  for non-known-multiplier strings in generated C UPER and APER. Preserve
 	  abstract SIZE validation and provide -flegacy-per-string-size for

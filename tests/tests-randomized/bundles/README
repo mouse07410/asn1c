@@ -33,6 +33,10 @@ contstraints that are intended to affect encoding and parsing.
    selected" error remains, so a wrong entry point can go unnoticed. A new
    multi-PDU line should therefore always carry PDUS=.
 
+   Put the annotation in a `--` comment. A string value containing `PDUS=...`
+   does not create an assertion. An explicit annotation or PDU list must
+   contain at least one name.
+
  * Round-trip and copy checks cover every selected PDU. Corpus generation
    and fuzzing cover the first selected PDU only, since the
    random-data/<encoding> layout and fuzz-target discovery name one PDU per
