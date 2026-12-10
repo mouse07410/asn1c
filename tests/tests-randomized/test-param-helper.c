@@ -48,6 +48,7 @@ strip_comments(const char *text) {
             }
             if(p[0] == '-' && p[1] == '-') {
                 p += 2;
+                putchar(' ');
             }
         } else {
             putchar(*p++);
