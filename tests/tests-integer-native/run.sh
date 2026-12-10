@@ -6,15 +6,35 @@
 # Usage:
 #   ./run.sh [ASN1C_BINARY] [SKELETONS_DIR]
 #
-# Defaults assume an in-tree build:
+# Defaults assume an in-tree build. Pass the compiler path explicitly for a
+# separate build directory. An optional second path overrides the skeletons:
 #   ASN1C_BINARY  = ../../asn1c/asn1c
 #   SKELETONS_DIR = ../../skeletons
 #
 set -e
 
-here=$(cd "$(dirname "$0")" && pwd)
+if [ "$#" -gt 2 ]; then
+    echo "usage: $0 [ASN1C_BINARY] [SKELETONS_DIR]" >&2
+    exit 2
+fi
+
+caller_dir=$(pwd -P)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 ASN1C="${1:-$here/../../asn1c/asn1c}"
 SKELDIR="${2:-$here/../../skeletons}"
+
+# Keep both paths usable after changing into a generated-code directory.
+case "$ASN1C" in /*) ;; *) ASN1C="$caller_dir/$ASN1C" ;; esac
+case "$SKELDIR" in /*) ;; *) SKELDIR="$caller_dir/$SKELDIR" ;; esac
+
+if [ ! -f "$ASN1C" ] || [ ! -x "$ASN1C" ]; then
+    echo "error: ASN1C_BINARY is not executable: $ASN1C" >&2
+    exit 2
+fi
+if [ ! -d "$SKELDIR" ]; then
+    echo "error: SKELETONS_DIR is not a directory: $SKELDIR" >&2
+    exit 2
+fi
 CC="${CC:-cc}"
 ASN1="$here/oversized-integers.asn1"
 work=$(mktemp -d)
@@ -129,7 +149,7 @@ cp "$here/test_cval.c" "$gen/"
   for f in $(ls *.c | grep -vxE 'converter-example.c|test_cval.c'); do
       $CC -I. -c "$f" -o "${f%.c}.o" 2>/dev/null || echo "compile failed: $f"
   done
-  $CC -I. test_cval.c *.o -o test_cval
+  $CC -I. test_cval.c *.o -lm -o test_cval
 )
 "$gen/test_cval" || fail=1
 echo
@@ -141,7 +161,7 @@ echo
 #    width-aware NativeInteger codec.  Oversized types (T7/T8) stay INTEGER_t.
 # ---------------------------------------------------------------------------
 build_and_run() {  # $1=mode $2=test-source
-    local mode="$1" src="$2" g="$work/gen_$mode"
+    mode="$1"; src="$2"; g="$work/gen_$mode"
     rm -rf "$g"; mkdir -p "$g"
     ( cd "$g" && "$ASN1C" -S "$SKELDIR" -finteger-native-type=$mode "$ASN1" >/dev/null 2>&1 )
     cp "$here/$src" "$g/"
@@ -167,7 +187,7 @@ echo
 #    then compile and link all generated code in unsigned fixed-width modes.
 # ---------------------------------------------------------------------------
 run_issue590_mode() {  # $1=integer-native-type mode
-    local mode="$1" g="$work/issue590_$1"
+    mode="$1"; g="$work/issue590_$1"
     rm -rf "$g"; mkdir -p "$g"
     if ! ( cd "$g" && "$ASN1C" -S "$SKELDIR" -fcompound-names \
         -finteger-native-type="$mode" "$here/issue-590.asn1" >/dev/null 2>&1 ); then
@@ -201,7 +221,7 @@ run_issue590_mode() {  # $1=integer-native-type mode
                 exit 1
             fi
         done &&
-        $CC -I. test_issue590.c *.o -o test_issue590 ); then
+        $CC -I. test_issue590.c *.o -lm -o test_issue590 ); then
         echo "FAIL: issue #590 generated sources did not compile and link in $mode mode"
         fail=1
         return
@@ -225,7 +245,7 @@ echo
 #    generated C and exercise each callback in all storage policies.
 # ---------------------------------------------------------------------------
 run_issue591_mode() {  # $1=integer-native-type mode
-    local mode="$1" g="$work/issue591_$1"
+    mode="$1"; g="$work/issue591_$1"
     mkdir -p "$g"
     if ! ( cd "$g" && "$ASN1C" -S "$SKELDIR" -fcompound-names \
         -finteger-native-type="$mode" -no-gen-example -no-gen-random-fill \

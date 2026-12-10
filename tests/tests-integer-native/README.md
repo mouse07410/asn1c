@@ -8,12 +8,29 @@ the default `auto` storage policy.
 
 ## Running
 
-After building asn1c in-tree:
+Run this standalone suite manually after building asn1c. For an in-tree
+build, the runner finds the compiler and skeletons relative to the script.
 
 ```sh
-./run.sh                       # uses ../../asn1c/asn1c and ../../skeletons
-./run.sh /path/to/asn1c /path/to/skeletons
+./tests/tests-integer-native/run.sh
 ```
+
+From a separate build directory, invoke the runner from the source tree
+and pass the built compiler. The skeletons still default to the source tree.
+An optional second argument selects a different skeletons directory. Relative
+arguments are resolved from the directory where you invoke the runner.
+
+```sh
+/path/to/source/tests/tests-integer-native/run.sh ./asn1c/asn1c
+/path/to/source/tests/tests-integer-native/run.sh ./asn1c/asn1c /path/to/skeletons
+```
+
+The source archive includes the runner and its fixtures. Building an extracted
+archive in place uses the same defaults as any other in-tree build.
+
+The runner uses `cc` when `CC` is unset or empty. To select a compiler or a
+compiler wrapper, set `CC` on the command line, for example
+`CC='ccache gcc' ./tests/tests-integer-native/run.sh`.
 
 The script exercises six areas:
 

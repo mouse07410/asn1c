@@ -1,4 +1,7 @@
 Changes since v1.5.3:
+	* Fix libm linking in the standalone native INTEGER tests and make the
+	  suite usable with separate build directories and source archives.
+	  Reported by mr-j0nes in issue #631.
 	* Exercise multiple top-level ASN.1 types in the randomized C suite.
 	  Verify the expected PDU set, preserve single-PDU selection, and
 	  reject malformed PDU lists and bundle annotations (PR #635, mr-j0nes).
