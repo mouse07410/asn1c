@@ -13,7 +13,8 @@ trap 'rm -rf "$test_root"' EXIT
 
 # Conflicts fail before publishing output, independently of argument ordering.
 for target in '' --rust; do
-    for conflict in -fno-constraints -fbless-SIZE -ftolerant-utc-time --strict-mode; do
+    for conflict in -fno-constraints -fbless-SIZE -ftolerant-utc-time \
+        -flegacy-per-string-size --strict-mode; do
         for order in before after; do
             args=(--strict-mode "$conflict")
             if [[ $order == after ]]; then args=("$conflict" --strict-mode); fi
@@ -25,6 +26,14 @@ for target in '' --rust; do
         done
     done
 done
+
+# The legacy PER layout is available only for C generation.
+status=0
+"$asn1c_bin" --rust -flegacy-per-string-size -D "$test_root/invalid" "$fixture.asn1" \
+    >"$test_root/invalid.log" 2>&1 || status=$?
+test "$status" = 64
+grep -Fq -- '-flegacy-per-string-size' "$test_root/invalid.log"
+test ! -e "$test_root/invalid"
 
 # Switch operands and -- retain their existing meaning; malformed spellings fail.
 for option in --strict-mode=yes --strict-mode-no; do

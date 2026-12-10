@@ -1,15 +1,54 @@
 # Standards policy: `--strict-mode`
 
-`asn1c --strict-mode schema.asn1` selects the standards policy for every
-selected codec. Add `--rust` to select the Rust backend. Existing invocations
-retain their compatibility behavior. This is an opt-in generation policy;
-regenerate and rebuild the entire generated library when changing it.
+`asn1c --strict-mode schema.asn1` selects additional standards checks for
+every selected codec. Add `--rust` to select the Rust backend. Regenerate
+and rebuild the generated library when changing generation options.
 
-The motivating [PR #494 comment](https://github.com/mouse07410/asn1c/pull/494#issuecomment-6562932108)
-correctly distinguishes the X.691 non-known-multiplier string rules from this
-fork's NGAP interoperability behavior. The standard determines the encoding
-rule; deployment observations in that comment are the comment author's report,
-not independent interoperability evidence collected for this implementation.
+## PER string SIZE
+
+X.691 (02/2021) §10.3 defines PER visibility as a property of a constraint
+for encoding and decoding. A constraint still restricts the ASN.1 abstract
+value when the codec derives its wire layout without that constraint. For
+example, X.680 §51.5.4 measures a character string's ASN.1 `SIZE` in
+characters. The generated C `asn_check_constraints()` callback can check that
+size, and `--strict-mode` also invokes validation at public codec boundaries.
+[X.691 §10.3](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-X.691-202102-I%21%21PDF-E&lang=e&type=items#page=15)
+[X.680 §51.5](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-X.680-202102-I%21%21PDF-E&lang=e&type=items#page=104)
+
+X.691 §§10.3.7 and 30.1 exclude `UTF8String` and the other restricted string
+types without a known multiplier from PER constraint visibility. The
+general rule in §10.3.9 for `SIZE` is subject to §10.3.7. Under §§30.6–30.6.3,
+even fixed or extensible `SIZE` subtypes use an unconstrained octet count
+followed by the base-encoded octets, with APER octet alignment and no SIZE
+extension bit. For `UTF8String`, the base octets are UTF-8, as specified in
+X.690 §8.23.10. The `SIZE` constraint on a known-multiplier string such as
+`IA5String` can still determine its PER length and extensibility.
+[X.691 §30](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-X.691-202102-I%21%21PDF-E&lang=e&type=items#page=33)
+[X.690 §8.23.10](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-X.690-202102-I%21%21PDF-E&lang=e&type=items#page=26)
+
+For the single field `s UTF8String (SIZE(1..24))` in issue #636, `"ACME"`
+encodes as `04 41 43 4D 45` in both UPER and APER. A single `é` in
+`UTF8String (SIZE(1))` encodes as `02 C3 A9`. The determinant counts two
+octets even though the abstract value contains one character.
+[Issue #636](https://github.com/mouse07410/asn1c/issues/636)
+
+This is the default for generated C UPER and APER. Use
+`-flegacy-per-string-size` for peers that depend on the v1.5.3 generic
+restricted-string SIZE fallback introduced in PR #494, including deployments
+that use the reported NGAP layout. Peers need matching generation settings.
+Regenerate and rebuild the entire C library when changing the option. Either
+wire layout is selected at generation time, and decoding uses the selected
+layout. The compatibility option is C-only and conflicts with `--strict-mode`.
+Rust currently rejects restricted character strings in PER generation.
+[PR #491](https://github.com/mouse07410/asn1c/pull/491)
+[PR #494](https://github.com/mouse07410/asn1c/pull/494)
+
+UTF8String random-fill checks generated values with the abstract constraint
+callbacks. If the initial random length fails and PER provides no length
+bounds, it tries character counts up to 512 within the caller's size budget.
+Random-fill is best effort and can report failure for values outside that
+search or for alphabets the sampler cannot satisfy. Codec support for valid
+values is independent of that search.
 
 ## Design and standards
 
@@ -24,11 +63,6 @@ nested-CONTAINING depth limit; decoded-value validation additionally records a
 scoped context so decoder-produced unknown extensions remain distinguishable
 from application values that lack a selected CHOICE alternative.
 
-* [X.691 (2021), 10.3.18 and 30.6–30.6.3](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-X.691-202102-I%21%21PDF-E&lang=e&type=items):
-  constraints on non-known-multiplier strings do not affect PER lengths or
-  extensibility. Strict C output disables the generic SIZE fallback for UPER
-  and APER. Abstract SIZE validation remains, including character counting for
-  UTF8String. Other encodings retain their own constraint visibility rules.
 * X.691 11.1 requires zero filler for complete PER encodings and octet
   alignment. Strict C complete decoders reject nonzero final filler; APER also
   rejects nonzero alignment filler. The raw bit-stream decoder retains its
@@ -52,22 +86,18 @@ from application values that lack a selected CHOICE alternative.
   instructions continue to select their dedicated decoder. Schema-derived
   wrappers and normal streaming XER remain supported.
 
-Example from the comment, `T ::= SEQUENCE { s UTF8String (SIZE(0..32)) }`,
-with `s = "ab"`:
+Wire encodings for `T ::= SEQUENCE { s UTF8String (SIZE(0..32)) }` with
+`s = "ab"`:
 
 | UPER profile | Octets | Meaningful bits |
 | --- | --- | --- |
-| Compatibility default | `09 85 88` | 22 |
+| `-flegacy-per-string-size` | `09 85 88` | 22 |
+| Default | `02 61 62` | 24 |
 | `--strict-mode` | `02 61 62` | 24 |
 
-The comment's “5-bit constrained length” is an off-by-one description:
-`SIZE(0..32)` has 33 possible lengths and needs six length bits, hence 22
-meaningful bits for the compatibility vector. Its three reported octets match.
-
-This is a wire-format change. Both peers must agree on the profile. Strict
-mode never guesses the peer's profile or silently retries the other encoding.
-The same rule covers non-known-multiplier roots, aliases, members and
-extensible SIZE constraints. Known-multiplier strings keep their PER rules.
+The compatibility determinant uses six bits because `SIZE(0..32)` allows
+33 possible lengths. The two ASCII octets bring the encoding to 22 bits
+before final padding.
 
 ## Codec and target coverage
 
@@ -80,8 +110,8 @@ extensible SIZE constraints. Known-multiplier strings keep their PER rules.
 | JER | Root constraints in addition to existing JSON grammar checks | Existing mandatory supported-schema bounds and JSON grammar checks |
 | CBOR | Root constraints in addition to existing CBOR framing checks | Existing mandatory supported-schema bounds and framing checks |
 
-`--strict-mode` conflicts with `-fno-constraints`, `-fbless-SIZE`, and
-`-ftolerant-utc-time` in
+`--strict-mode` conflicts with `-fno-constraints`, `-fbless-SIZE`,
+`-ftolerant-utc-time`, and `-flegacy-per-string-size` in
 either argument order and for either target. Duplicate strict switches and
 spellings with values are errors. `--` and operands of short options retain
 their usual interpretation. C compilation also rejects a runtime configured
@@ -137,7 +167,7 @@ in force. DER comparison uses the consumed input length as its output-comparison
 budget, without allocating another encoding. Unknown extensions are not treated
 as malformed solely because the local schema predates them.
 
-`check-strict-mode.sh` builds separate default and strict C projects and checks
+`check-strict-mode.sh` builds default, strict, and legacy SIZE C projects and checks
 independent PER bytes, all format families, invalid values, streaming and
 canonical distinctions, explicit XER BASE64, collection wrappers, extension
 markers, subtype repertoire/alignment and deterministic short-input mutation.

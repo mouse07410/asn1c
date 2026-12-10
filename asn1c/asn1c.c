@@ -602,6 +602,11 @@ asn1c_handle_f_option(const char *arg, asn1c_cli_options_t *options) {
         options->compiler_flags |= A1C_TOLERANT_UTC_TIME;
         return 0;
     }
+    if(!strcmp(arg, "legacy-per-string-size")) {
+        options->compiler_flags |= A1C_LEGACY_PER_STRING_SIZE;
+        asn1c_mark_rust_incompatible(options, "-flegacy-per-string-size");
+        return 0;
+    }
     if(!strncmp(arg, "complex-threshold=", 18))
         return asn1c_parse_complex_threshold(arg + 18, options);
     if(!strncmp(arg, "long-size=", 10))
@@ -796,11 +801,13 @@ asn1c_parse_complex_threshold(const char *value,
 static int
 asn1c_validate_strict_options(const asn1c_cli_options_t *options) {
     if(!(options->compiler_flags & A1C_STRICT_MODE)) return 0;
-    /* Constraint removal, nonstandard SIZE applicability and raw times conflict. */
-    if((options->compiler_flags & (A1C_NO_CONSTRAINTS | A1C_TOLERANT_UTC_TIME))
+    /* Strict mode requires constraint checks and standards-based codec behavior. */
+    if((options->compiler_flags & (A1C_NO_CONSTRAINTS | A1C_TOLERANT_UTC_TIME
+                                  | A1C_LEGACY_PER_STRING_SIZE))
        || (options->fixer_flags & A1F_EXTENDED_SizeConstraint)) {
         fprintf(stderr, "Error: --strict-mode conflicts with -fno-constraints, "
-                        "-fbless-SIZE, and -ftolerant-utc-time\n");
+                        "-fbless-SIZE, -ftolerant-utc-time, and "
+                        "-flegacy-per-string-size\n");
         return -1;
     }
     return 0;
@@ -1457,6 +1464,7 @@ usage(const char *av0) {
 "  -findirect-choice     Compile members of CHOICE as indirect pointers\n"
 "  -fincludes-quoted     Generate #includes in \"double\" instead of <angle> quotes\n"
 "  -ftolerant-utc-time          Preserve legacy permissive UTCTime handling\n"
+"  -flegacy-per-string-size     Preserve the v1.5.3 C PER string SIZE layout\n"
 "  -fknown-extern-type=<name>    Pretend the specified type is known\n"
 "  -fline-refs           Include ASN.1 module's line numbers in comments\n"
 "  -fno-constraints      Do not generate the constraint checking code\n"
