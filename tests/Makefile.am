@@ -11,5 +11,17 @@ SUBDIRS = \
     ieee1609-ioc            \
     f1ap-regression  
 
-EXTRA_DIST = README
+# Ship the standalone INTEGER suite with the source archive for manual runs.
+EXTRA_DIST = README \
+    tests-integer-native/README.md \
+    tests-integer-native/run.sh \
+    tests-integer-native/issue-590.asn1 \
+    tests-integer-native/issue-591.asn1 \
+    tests-integer-native/oversized-integers.asn1 \
+    tests-integer-native/test_bigint.c \
+    tests-integer-native/test_constraints.c \
+    tests-integer-native/test_cval.c \
+    tests-integer-native/test_int32.c \
+    tests-integer-native/test_issue590.c \
+    tests-integer-native/test_issue591.c
 
