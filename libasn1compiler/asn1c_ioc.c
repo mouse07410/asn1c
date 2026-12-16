@@ -131,6 +131,14 @@ oid_arc_encode(uint64_t arc, unsigned char *tmp) {
     return i;
 }
 
+/* Exact base-128 length so long OIDs cannot overflow. */
+static size_t
+oid_arc_len(uint64_t arc) {
+    size_t n = 1;
+    while(arc >>= 7) n++;
+    return n;
+}
+
 /* Parse an OID textual form from an ATV_UNPARSED buffer.
  * Accepts dotted ("1.2.3"), spaced ("1 2 3"), or brace-delimited ("{ 1 2 3 }").
  * Returns number of arcs written to arcs[], or -1 on failure. */
@@ -301,22 +309,33 @@ emit_ioc_value(arg_t *arg, struct asn1p_ioc_cell_s *cell, asn1p_expr_t *objset) 
                 int is_relative_oid = (strcmp(prim_type, "RELATIVE_OID_t") == 0);
                 int min_arcs = is_relative_oid ? 1 : 2;
                 if(n >= min_arcs) {
-                    unsigned char bytes[256]; size_t off = 0;
-                    int start_arc = 0;
+                    int start_arc = is_relative_oid ? 0 : 2;
+                    size_t total = 0;
+                    size_t off = 0;
+                    unsigned char *bytes;
+                    if(!is_relative_oid)
+                        total += oid_arc_len(arcs[0]*40 + arcs[1]);
+                    for(int i = start_arc; i < n; i++)
+                        total += oid_arc_len(arcs[i]);
+                    bytes = malloc(total ? total : 1);
+                    if(bytes == 0) {
+                        FATAL("Out of memory while encoding OID");
+                        return -1;
+                    }
                     if(!is_relative_oid) {
                         /* OBJECT_IDENTIFIER: encode first two arcs as arcs[0]*40 + arcs[1] */
-                        off += oid_arc_encode(arcs[0]*40 + arcs[1], bytes + off);
-                        start_arc = 2;
+                        off += (size_t)oid_arc_encode(arcs[0]*40 + arcs[1],
+                                                      bytes + off);
                     }
                     /* Encode remaining arcs (or all arcs for RELATIVE-OID) */
                     for(int i = start_arc; i < n; i++) {
-                        off += oid_arc_encode(arcs[i], bytes + off);
-                        if(off >= sizeof(bytes)) { FATAL("OID too long"); return -1; }
+                        off += (size_t)oid_arc_encode(arcs[i], bytes + off);
                     }
                     OUT("(uint8_t[]){");
                     for(size_t i = 0; i < off; i++)
 	                    OUT("%s%u", (i ? ", " : " "), bytes[i]);
                     OUT("}, %zu", off);
+                    free(bytes);
                     break;
                 }
             }
