@@ -89,15 +89,19 @@ SEQUENCE_decode_extension_members(const asn_codec_ctx_t *ctx,
 }
 
 /*
- * Purpose: Skip the first present extension beyond this schema's known range.
+ * Purpose: Skip every present extension beyond this schema's known range.
  * Original source: Existing SEQUENCE_decode_aper overflow-extension loop.
- * Version: 2026-10-22.
+ * Version: 2026-12-16.
  * Parameters: ctx is the codec context; pd is the input; epmd is the remaining
  *             extension-bitmap cursor.
- * Returns: 0 after consuming the first set overflow bit, or -1 on truncation.
+ * Returns: 0 after consuming the open type of every set overflow bit, or -1
+ *          on truncation.
  * Errors: Incomplete or invalid open-type data returns -1.
  * Responsible party: asn1c runtime maintainers.
- * History: Extracted while reducing SEQUENCE decoder complexity.
+ * History: Extracted while reducing SEQUENCE decoder complexity. It stopped
+ *          after the first unknown extension, which left the next ones to be
+ *          read as the members that follow the SEQUENCE.
+ *          It skips them all now.
  * Example: Called after known extension members are decoded.
  */
 static int
@@ -108,7 +112,6 @@ SEQUENCE_skip_extension_overflow(const asn_codec_ctx_t *ctx,
         if(present < 0) return 0;
         if(present == 0) continue;
         if(aper_open_type_skip(ctx, pd)) return -1;
-        break;
     }
     return 0;
 }

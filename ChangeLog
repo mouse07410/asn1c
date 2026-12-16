@@ -1,4 +1,10 @@
 Changes since v1.5.3:
+	* Skip every extension addition of an APER SEQUENCE that the grammar
+	  does not declare. The decoder stopped after the first one and read the
+	  next as the data that follows the SEQUENCE, so an encoding from a peer
+	  with a newer grammar failed to decode when the SEQUENCE was followed by
+	  an outer member or another SEQUENCE OF item. Found by the OCUDU dApp
+	  platform (Tim O'Shea), which carries the same fix.
 	* Fix libm linking in the standalone native INTEGER tests and make the
 	  suite usable with separate build directories and source archives.
 	  Reported by mr-j0nes in issue #631.

@@ -157,3 +157,5 @@ TESTS += check-src/check-608.-fcompound-names.-gen-JER.c
 EXTRA_DIST += check-src/check-608.-fcompound-names.-gen-JER.c
 TESTS += check-src/check-609.-gen-UPER.-gen-APER.c
 EXTRA_DIST += check-src/check-609.-gen-UPER.-gen-APER.c
+TESTS += check-src/check-610.-gen-APER.c
+EXTRA_DIST += check-src/check-610.-gen-APER.c
