@@ -1,4 +1,7 @@
 Changes since v1.5.3:
+	* Bound C information-object type selector lookups by the class column
+	  count and share the checked lookup for both selector fields. Thanks
+	  to Javier (mr-j0nes) for the fix and regression test (PR #640).
 	* Skip all unknown APER SEQUENCE extension additions before decoding
 	  the following field or list item. Submitted by Andrea Lacava
 	  (Thecave3) in PR #639. Reported by the OCUDU dApp platform (Tim O'Shea).

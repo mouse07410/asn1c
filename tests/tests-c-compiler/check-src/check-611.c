@@ -27,6 +27,12 @@
 #include <IA5String.h>
 #include <constr_TYPE.h>
 
+/*
+ * Find the member named name in generated descriptor td.
+ * Return the member or NULL. Assertions reject a missing descriptor or
+ * member array. No exceptions. Example: find_member(&asn_DEF_A, "a-val").
+ * Javier (mr-j0nes), PR #640, December 2026.
+ */
 static const asn_TYPE_member_t *
 find_member(const asn_TYPE_descriptor_t *td, const char *name) {
     size_t i;
@@ -41,16 +47,19 @@ find_member(const asn_TYPE_descriptor_t *td, const char *name) {
     return NULL;
 }
 
+/*
+ * Exercise the generated IOC type selectors. No arguments or exceptions.
+ * Return zero on success. Assertions terminate on incorrect results.
+ * Javier (mr-j0nes), PR #640, December 2026, extended with an absent key.
+ * Example: run through the generated C compiler check suite.
+ */
 int
-main(int ac, char **av) {
+main(void) {
     const asn_TYPE_member_t *val_a;
     const asn_TYPE_member_t *val_b;
     asn_type_selector_result_t selected;
     A_t a;
     B_t b;
-
-    (void)ac;
-    (void)av;
 
     memset(&a, 0, sizeof(a));
     memset(&b, 0, sizeof(b));
@@ -89,6 +98,12 @@ main(int ac, char **av) {
     selected = (*val_b->type_selector)(&asn_DEF_B, &b);
     assert(selected.type_descriptor == &asn_DEF_IA5String);
     assert(selected.presence_index == 4);
+
+    /* An unmatched key leaves the descriptor and presence index unset. */
+    b.crit = 50;
+    selected = (*val_b->type_selector)(&asn_DEF_B, &b);
+    assert(selected.type_descriptor == NULL);
+    assert(selected.presence_index == 0);
 
     return 0;
 }

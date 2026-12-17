@@ -63,4 +63,4 @@ check-611 covers the C backend's IOC type-selector column lookup bound.
 RowsLtColumns has one object-set row and three columns with the constraining
 member in column 1; RowsGtColumns has four rows and three columns with a
 four-row selector. The test calls the generated type selectors directly and
-checks the selected descriptors and presence indexes.
+checks their descriptors and presence indexes for matching and absent keys.
