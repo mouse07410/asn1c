@@ -117,66 +117,188 @@ asn1c_get_ioc_table(arg_t *arg) {
     return asn1c_get_ioc_table_from_objset(arg, objset_ref, objset);
 }
 
-/* ===== helpers to encode OBJECT IDENTIFIER as BER arcs (base-128) ===== */
+/* The existing numeric IOC syntax accepts at most 64 unsigned 64-bit arcs. */
+enum { IOC_OID_MAX_ARCS = 64, IOC_OID_MAX_ARC_BYTES = (64 + 6) / 7 };
 
-static int
-oid_arc_encode(uint64_t arc, unsigned char *tmp) {
-    unsigned char buf[10];
-    int i = 0;
-    if(arc == 0) { tmp[0] = 0; return 1; }
-    while(arc) { buf[i++] = (unsigned char)(arc & 0x7F); arc >>= 7; }
-    for(int j = i - 1, k = 0; j >= 0; j--, k++) {
-        tmp[k] = buf[j] | (j ? 0x80 : 0);
+/*
+ * Encode arc into dst using length bytes as specified by X.690 §8.19.2.
+ * The caller passes the exact length from oid_arc_len() and reserves that
+ * many writable bytes. No return value, allocation, or exceptions.
+ * Example: arc 128 with length two writes 0x81, 0x00.
+ * ASN.1C maintainers, 2026-12-16, adapted from the original IOC encoder.
+ */
+static void
+oid_arc_encode(uint64_t arc, unsigned char *dst, size_t length) {
+    /* Write from right to left, marking all but the final octet. */
+    dst[--length] = (unsigned char)(arc & 0x7f);
+    while(length > 0) {
+        arc >>= 7;
+        dst[--length] = (unsigned char)((arc & 0x7f) | 0x80);
     }
-    return i;
-}
-
-/* Exact base-128 length so long OIDs cannot overflow. */
-static size_t
-oid_arc_len(uint64_t arc) {
-    size_t n = 1;
-    while(arc >>= 7) n++;
-    return n;
-}
-
-/* Parse an OID textual form from an ATV_UNPARSED buffer.
- * Accepts dotted ("1.2.3"), spaced ("1 2 3"), or brace-delimited ("{ 1 2 3 }").
- * Returns number of arcs written to arcs[], or -1 on failure. */
-static int
-parse_unparsed_oid(const char *buf, int len, uint64_t arcs[], int max_arcs) {
-    int n = 0;
-    int i = 0;
-    while(i < len && isspace((unsigned char)buf[i])) i++;
-    if(i < len && buf[i] == '{') { i++; } /* optional leading brace */
-
-    while(i < len) {
-        while(i < len && isspace((unsigned char)buf[i])) i++;
-        if(i < len && buf[i] == '}') { i++; break; }
-
-        if(n >= max_arcs) return -1;
-
-        if(i >= len || !isdigit((unsigned char)buf[i])) {
-            /* allow '.' separators too */
-            if(buf[i] == '.') { i++; continue; }
-            return -1;
-        }
-        uint64_t v = 0;
-        while(i < len && isdigit((unsigned char)buf[i])) {
-            v = v * 10 + (uint64_t)(buf[i] - '0');
-            i++;
-        }
-        arcs[n++] = v;
-
-        while(i < len && (isspace((unsigned char)buf[i]) || buf[i]=='.')) i++;
-        if(i < len && buf[i] == '}') { i++; break; }
-    }
-    return n;
 }
 
 /*
- * Emit content for a value cell.
- * FIX: when the primitive type is OBJECT IDENTIFIER and the value is ATV_UNPARSED,
- *      parse the textual OID and emit proper bytes+length.
+ * Return the base-128 length of an unsigned 64-bit arc (for example, 0
+ * takes one byte and 128 takes two). No allocation or exceptions.
+ * Javier (mr-j0nes), PR #638, 2026-12-16.
+ */
+static size_t
+oid_arc_len(uint64_t arc) {
+    size_t length = 1;
+
+    /* Each shift consumes seven bits. At most nine shifts leave a
+     * nonzero value, so the result is in [1, IOC_OID_MAX_ARC_BYTES]. */
+    while((arc >>= 7) != 0) length++;
+    return length;
+}
+
+/*
+ * Read a decimal arc starting at pos in buf[0..len). Store its value in
+ * out and return the next offset, or -1 if there are no digits or it
+ * overflows. No allocation or exceptions. Example: "12.3" at offset
+ * zero returns two and stores 12. ASN.1C maintainers, 2026-12-16.
+ */
+static int
+parse_oid_arc(const char *buf, int len, int pos, uint64_t *out) {
+    int start = pos;
+    uint64_t arc = 0;
+
+    /* Check each digit before multiplying to prevent distinct values
+     * from silently wrapping to the same object-set key. */
+    while(pos < len && buf[pos] >= '0' && buf[pos] <= '9') {
+        uint64_t digit = (uint64_t)(buf[pos++] - '0');
+        if(arc > (UINT64_MAX - digit) / 10) return -1;
+        arc = arc * 10 + digit;
+    }
+    if(pos == start) return -1;
+    *out = arc;
+    return pos;
+}
+
+/*
+ * Return the first non-whitespace offset at or after pos in buf[0..len),
+ * or len at the end. No allocation or exceptions. Example: "  1" at
+ * offset zero returns two. ASN.1C maintainers, 2026-12-16.
+ */
+static int
+skip_oid_space(const char *buf, int len, int pos) {
+    while(pos < len && isspace((unsigned char)buf[pos])) pos++;
+    return pos;
+}
+
+/*
+ * Parse len bytes of numeric OID text into arcs, which has room for max_arcs
+ * entries. Accept spaces or dots as separators and optional outer braces.
+ * Return a positive arc count, or -1 for malformed or out-of-range text.
+ * No allocation or exceptions. Example: "{ 1 2.840 }" yields three arcs.
+ * ASN.1C maintainers, 2026-12-16, hardens the existing IOC text parser.
+ */
+static int
+parse_unparsed_oid(const char *buf, int len, uint64_t arcs[], int max_arcs) {
+    int n = 0;
+    int i = skip_oid_space(buf, len, 0);
+    int braced = i < len && buf[i] == '{';
+    if(braced) i++;
+
+    for(;;) {
+        /* Skip whitespace before each arc, then enforce the array bound. */
+        i = skip_oid_space(buf, len, i);
+        if(n == max_arcs) return -1;
+        i = parse_oid_arc(buf, len, i, &arcs[n]);
+        if(i < 0) return -1;
+        n++;
+
+        /* A closing brace must match an opening brace and end the value. */
+        int end_of_digits = i;
+        i = skip_oid_space(buf, len, i);
+        if(i == len) return braced ? -1 : n;
+        if(braced && buf[i] == '}') {
+            return skip_oid_space(buf, len, i + 1) == len ? n : -1;
+        }
+
+        /* A dot requires another arc, even when surrounded by whitespace. */
+        if(buf[i] == '.') {
+            i++;
+        } else if(i == end_of_digits) {
+            return -1;
+        }
+    }
+}
+
+/*
+ * Emit the byte array and length for a numeric IOC OID value in arg's output.
+ * value supplies the unparsed text, and type selects absolute or relative OID.
+ * Return 0 on success or -1 with a fatal diagnostic on invalid text or
+ * allocation/output failure. No exceptions. Example: absolute { 1 2 } emits
+ * one byte, 42. ASN.1C maintainers, 2026-12-16, based on Javier's PR #638.
+ */
+static int
+emit_ioc_oid(arg_t *arg, const asn1p_value_t *value, asn1p_expr_type_e type) {
+    uint64_t arcs[IOC_OID_MAX_ARCS];
+    int relative = type == ASN_BASIC_RELATIVE_OID;
+    const char *buf = (const char *)value->value.string.buf;
+    int len = value->value.string.size;
+    int count = buf && len > 0 ? parse_unparsed_oid(buf, len, arcs, IOC_OID_MAX_ARCS) : -1;
+    if(count < (relative ? 1 : 2)) {
+        FATAL("Invalid numeric %s in object set (expected at most %d unsigned 64-bit arcs)",
+              relative ? "RELATIVE-OID" : "OBJECT IDENTIFIER", IOC_OID_MAX_ARCS);
+        return -1;
+    }
+
+    /* Collapse the first two absolute arcs into the first subidentifier
+     * (X.690 §8.19.4) and reject values outside this encoder's range. */
+    int start = 0;
+    if(!relative) {
+        if(arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40)) {
+            FATAL("Invalid first two arcs of OBJECT IDENTIFIER in object set");
+            return -1;
+        }
+
+        uint64_t root = 40 * arcs[0];
+        if(arcs[1] > UINT64_MAX - root) {
+            FATAL("First OBJECT IDENTIFIER subidentifier in object set exceeds 64 bits");
+            return -1;
+        }
+        arcs[1] += root;
+        start = 1;
+    }
+
+    /* The parser caps the count at 64 and each length at ten bytes.
+     * Cache the lengths so sizing and writing use the same bounds. */
+    size_t total = 0;
+    size_t lengths[IOC_OID_MAX_ARCS];
+    for(int i = start; i < count; i++) {
+        lengths[i] = oid_arc_len(arcs[i]);
+        total += lengths[i];
+    }
+    unsigned char *bytes = malloc(total);
+    if(!bytes) {
+        FATAL("Out of memory while encoding OID");
+        return -1;
+    }
+
+    size_t off = 0;
+    for(int i = start; i < count; i++) {
+        oid_arc_encode(arcs[i], bytes + off, lengths[i]);
+        off += lengths[i];
+    }
+
+    /* Release the temporary encoding even when the output stream fails. */
+    int ret = OUT("(uint8_t[]){");
+    for(size_t i = 0; ret == 0 && i < total; i++) {
+        ret = OUT("%s%u", i ? ", " : " ", (unsigned)bytes[i]);
+    }
+    if(ret == 0) ret = OUT("}, %zu", total);
+    free(bytes);
+    if(ret != 0) FATAL("Out of memory while emitting OID");
+    return ret;
+}
+
+/*
+ * Emit the initializer for cell's value in objset to arg's output.
+ * Return 0 on success (including absent or non-value cells) or -1 on error.
+ * No exceptions. Example: a primitive INTEGER emits its decimal constant.
+ * ASN.1C maintainers, 2026-12-16, routes numeric OIDs to emit_ioc_oid().
  */
 static int
 emit_ioc_value(arg_t *arg, struct asn1p_ioc_cell_s *cell, asn1p_expr_t *objset) {
@@ -299,45 +421,10 @@ emit_ioc_value(arg_t *arg, struct asn1p_ioc_cell_s *cell, asn1p_expr_t *objset) 
             return -1;
 
         case ATV_UNPARSED:
-            if(prim_type && (strcmp(prim_type, "OBJECT_IDENTIFIER_t") == 0 || strcmp(prim_type, "RELATIVE_OID_t") == 0)
-               && expr_value->value->value.string.buf
-               && expr_value->value->value.string.size > 0) {
-                const char *buf = (const char *)expr_value->value->value.string.buf;
-                int len = expr_value->value->value.string.size;
-                uint64_t arcs[64];
-                int n = parse_unparsed_oid(buf, len, arcs, (int)(sizeof(arcs)/sizeof(arcs[0])));
-                int is_relative_oid = (strcmp(prim_type, "RELATIVE_OID_t") == 0);
-                int min_arcs = is_relative_oid ? 1 : 2;
-                if(n >= min_arcs) {
-                    int start_arc = is_relative_oid ? 0 : 2;
-                    size_t total = 0;
-                    size_t off = 0;
-                    unsigned char *bytes;
-                    if(!is_relative_oid)
-                        total += oid_arc_len(arcs[0]*40 + arcs[1]);
-                    for(int i = start_arc; i < n; i++)
-                        total += oid_arc_len(arcs[i]);
-                    bytes = malloc(total ? total : 1);
-                    if(bytes == 0) {
-                        FATAL("Out of memory while encoding OID");
-                        return -1;
-                    }
-                    if(!is_relative_oid) {
-                        /* OBJECT_IDENTIFIER: encode first two arcs as arcs[0]*40 + arcs[1] */
-                        off += (size_t)oid_arc_encode(arcs[0]*40 + arcs[1],
-                                                      bytes + off);
-                    }
-                    /* Encode remaining arcs (or all arcs for RELATIVE-OID) */
-                    for(int i = start_arc; i < n; i++) {
-                        off += (size_t)oid_arc_encode(arcs[i], bytes + off);
-                    }
-                    OUT("(uint8_t[]){");
-                    for(size_t i = 0; i < off; i++)
-	                    OUT("%s%u", (i ? ", " : " "), bytes[i]);
-                    OUT("}, %zu", off);
-                    free(bytes);
-                    break;
-                }
+            if(cv_type->expr_type == ASN_BASIC_OBJECT_IDENTIFIER
+               || cv_type->expr_type == ASN_BASIC_RELATIVE_OID) {
+                if(emit_ioc_oid(arg, expr_value->value, cv_type->expr_type) != 0) return -1;
+                break;
             }
             FATAL("Inappropriate or unparsable value %s for type %s",
                   asn1f_printable_value(expr_value->value), MKID(cell->value));
