@@ -94,24 +94,26 @@ check_outer(const uint8_t *wire, size_t size) {
 	ASN_STRUCT_FREE(asn_DEF_Outer, outer);
 }
 
+/* Two unknown additions, both present (bitmap 11). */
+static const uint8_t two[] = {
+    0x80, 0x05,       /* extension bit, id 5 */
+    0x03, 0x80,       /* 0 000001 11, padding */
+    0x01, 0xaa,       /* addition 1 */
+    0x02, 0xbb, 0xcc, /* addition 2 */
+    0x07              /* after */
+};
+
+/* Three unknown additions, the last one absent (bitmap 110). */
+static const uint8_t trailing_absent[] = {
+    0x80, 0x05,
+    0x05, 0x80,       /* 0 000010 110, padding */
+    0x01, 0xaa,
+    0x01, 0xbb,
+    0x07
+};
+
 int
 main(void) {
-	/* Two unknown additions, both present (bitmap 11). */
-	static const uint8_t two[] = {
-		0x80, 0x05,		/* extension bit, id 5 */
-		0x03, 0x80,		/* 0 000001 11, padding */
-		0x01, 0xaa,		/* addition 1 */
-		0x02, 0xbb, 0xcc,	/* addition 2 */
-		0x07			/* after */
-	};
-	/* Three unknown additions, the last one absent (bitmap 110). */
-	static const uint8_t trailing_absent[] = {
-		0x80, 0x05,
-		0x05, 0x80,		/* 0 000010 110, padding */
-		0x01, 0xaa,
-		0x01, 0xbb,
-		0x07
-	};
 	/* One known addition (flag TRUE), then two unknown (bitmap 111). */
 	static const uint8_t known_first[] = {
 		0x80, 0x05,
@@ -137,11 +139,19 @@ main(void) {
 		0x00, 0x06		/* item 2: no extension, id 6 */
 	};
 	static const uint8_t list_plain[] = { 0x20, 0x05, 0x00, 0x06 };
-	KnownOuter_t *known;
-	EntryList_t *entries;
+    KnownOuter_t *known;
+    EntryList_t *entries;
+    void *partial = 0;
+    asn_dec_rval_t rv;
 
-	check_outer(two, sizeof(two));
-	check_outer(trailing_absent, sizeof(trailing_absent));
+    check_outer(two, sizeof(two));
+    check_outer(trailing_absent, sizeof(trailing_absent));
+
+    /* Omit the second addition's last octet and the outer member. */
+    rv = aper_decode_complete(0, &asn_DEF_Entry, &partial, two,
+                              sizeof(two) - 2);
+    if(partial != 0) ASN_STRUCT_FREE(asn_DEF_Entry, partial);
+    assert(rv.code == RC_WMORE);
 
 	known = decode_all(&asn_DEF_KnownOuter, known_first,
 		sizeof(known_first));
