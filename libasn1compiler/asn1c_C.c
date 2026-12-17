@@ -1825,15 +1825,16 @@ asn1c_lang_C_type_CHOICE(arg_t *arg) {
 }
 
 /*
- * Purpose: Find an IOC type-field column in a resolved object-set table.
+ * Purpose: Find an IOC field column in a resolved object-set table.
  * Original source: asn1c C backend IOC support.
- * Version/date: 2026-10-23.
+ * Version/date: 2026-12-17.
  * Parameters: arg is the generation context; opt_ioc is the resolved table;
  * column_name identifies the requested field.
  * Returns: Column index, zero for an empty set, or -1 for invalid input.
  * Exceptions: None; invalid or incomplete tables return -1.
  * Responsible party: asn1c maintainers.
  * History: Reject malformed table rows before dereferencing them for #587.
+ * Share the column lookup with the generated C type selector for #640.
  * Example: Resolve the &Value column of PROTOCOL-IES.
  */
 static ssize_t
@@ -5253,6 +5254,11 @@ emit_member_type_selector(arg_t *arg, asn1p_expr_t *expr, asn1c_ioc_table_and_ob
         return 0;
     }
 
+    if(!opt_ioc || !opt_ioc->objset) {
+        FATAL("Cannot find an object set for type selector %s", MKID(expr));
+        return -1;
+    }
+
     const asn1p_ref_t *objset_ref =
         asn1c_get_information_object_set_reference_from_constraint(arg, crc);
 
@@ -5325,8 +5331,6 @@ emit_member_type_selector(arg_t *arg, asn1p_expr_t *expr, asn1c_ioc_table_and_ob
         return -1;
     }
 
-    assert(opt_ioc != NULL);
-
     asn1p_expr_t *constraining_memb = NULL;
     TQ_FOR(constraining_memb, &(parent_expr->members), next) {
         if(constraining_memb->Identifier
@@ -5342,6 +5346,7 @@ emit_member_type_selector(arg_t *arg, asn1p_expr_t *expr, asn1c_ioc_table_and_ob
 
     if(constraining_memb->meta_type != AMT_TYPEREF
        || constraining_memb->expr_type != A1TC_REFERENCE
+       || !constraining_memb->reference
        || constraining_memb->reference->comp_count != 2
        || constraining_memb->reference->components[1].lex_type
               != RLT_Amplowercase) {
@@ -5357,29 +5362,23 @@ emit_member_type_selector(arg_t *arg, asn1p_expr_t *expr, asn1c_ioc_table_and_ob
     }
     const char *cfield = constraining_memb->reference->components[1].name;
 
-    ssize_t constraining_column = -1;
-    for(size_t cn = 0;
-        cn < (opt_ioc->ioct->rows ? opt_ioc->ioct->row[0]->columns : 0);
-        cn++) {
-        if(strcmp(cfield, opt_ioc->ioct->row[0]->column[cn].field->Identifier)
-           == 0) {
-            constraining_column = cn;
-            break;
-        }
+    /* An empty object set has no selector. Both fields of a populated set
+     * use the checked, column-bounded lookup. */
+    if(!opt_ioc->ioct || opt_ioc->ioct->rows == 0) {
+        OUT("0");
+        return 0;
     }
+
+    ssize_t constraining_column = find_column_index(arg, opt_ioc, cfield);
     if(constraining_column < 0) {
-        if(opt_ioc->ioct->rows == 0) {
-            OUT("0");
-            return 0;
-        } else {
-            FATAL("Can not find referenced object class %s column %s\n",
-                  asn1p_ref_string(objset_ref), cfield);
-            return -1;
-        }
+        FATAL("Can not find referenced object class %s column %s\n",
+              asn1p_ref_string(objset_ref), cfield);
+        return -1;
     }
 
     if(expr->meta_type != AMT_TYPEREF
        || expr->expr_type != A1TC_REFERENCE
+       || !expr->reference
        || expr->reference->comp_count != 2
        || ((expr->reference->components[1].lex_type
               != RLT_AmpUppercase)
@@ -5397,16 +5396,7 @@ emit_member_type_selector(arg_t *arg, asn1p_expr_t *expr, asn1c_ioc_table_and_ob
     }
     const char *for_field = expr->reference->components[1].name;
 
-    ssize_t for_column = -1;
-    for(size_t cn = 0; cn < (opt_ioc->ioct->rows ? opt_ioc->ioct->row[0]->columns : 0);
-        cn++) {
-        if(strcmp(for_field,
-                  opt_ioc->ioct->row[0]->column[cn].field->Identifier)
-           == 0) {
-            for_column = cn;
-            break;
-        }
-    }
+    ssize_t for_column = find_column_index(arg, opt_ioc, for_field);
     if(for_column < 0) {
         FATAL("Can not find referenced object class column %s\n", for_field);
         return -1;
@@ -5422,8 +5412,8 @@ emit_member_type_selector(arg_t *arg, asn1p_expr_t *expr, asn1c_ioc_table_and_ob
     OUT("asn_type_selector_result_t result = {0, 0};\n");
     OUT("const asn_ioc_set_t *itable = asn_IOS_%s_%d;\n", MKID(opt_ioc->objset),
         opt_ioc->objset->_type_unique_index);
-    OUT("size_t constraining_column = %zu; /* %s */\n", constraining_column, cfield);
-    OUT("size_t for_column = %zu; /* %s */\n", for_column, for_field);
+    OUT("size_t constraining_column = %zu; /* %s */\n", (size_t)constraining_column, cfield);
+    OUT("size_t for_column = %zu; /* %s */\n", (size_t)for_column, for_field);
     OUT("size_t row, presence_index = 0;\n");
 
     /* 
