@@ -58,3 +58,9 @@ after a known addition, are in a SEQUENCE that an outer member or another
 SEQUENCE OF item follows. Every vector must decode completely, with the values
 after the SEQUENCE intact. It also rejects a zero-length extension bitmap and
 checks that a truncated later addition reports incomplete input.
+
+check-611 covers the C backend's IOC type-selector column lookup bound.
+RowsLtColumns has one object-set row and three columns with the constraining
+member in column 1; RowsGtColumns has four rows and three columns with a
+four-row selector. The test calls the generated type selectors directly and
+checks the selected descriptors and presence indexes.
