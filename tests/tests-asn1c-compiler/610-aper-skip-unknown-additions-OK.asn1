@@ -1,0 +1,46 @@
+
+-- OK: Everything is fine
+
+-- iso.org.dod.internet.private.enterprise (1.3.6.1.4.1)
+-- .spelio.software.asn1c.test (9363.1.5.1)
+-- .610
+
+-- Regression test for the APER decoder of an extensible SEQUENCE: it must
+-- skip every extension addition that this grammar does not declare, not
+-- only the first one. A peer with a newer grammar can append several
+-- additions; when something follows the SEQUENCE (a member of an outer
+-- SEQUENCE, the next item of a SEQUENCE OF), a second unknown addition left
+-- in the input is read as that member.
+
+ModuleAperSkipUnknownAdditions
+	{ iso org(3) dod(6) internet (1) private(4) enterprise(1)
+		spelio(9363) software(1) asn1c(5) test(1) 610 }
+	DEFINITIONS AUTOMATIC TAGS ::=
+BEGIN
+
+	-- No addition is declared: every addition a peer sends is unknown.
+	Entry ::= SEQUENCE {
+		id	INTEGER (0..255),
+		...
+	}
+
+	-- One addition is declared: a peer's next additions are unknown.
+	KnownEntry ::= SEQUENCE {
+		id	INTEGER (0..255),
+		...,
+		flag	BOOLEAN OPTIONAL
+	}
+
+	Outer ::= SEQUENCE {
+		entry	Entry,
+		after	INTEGER (0..255)
+	}
+
+	KnownOuter ::= SEQUENCE {
+		entry	KnownEntry,
+		after	INTEGER (0..255)
+	}
+
+	EntryList ::= SEQUENCE (SIZE (0..8)) OF Entry
+
+END

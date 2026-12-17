@@ -294,6 +294,10 @@ transfer syntax. Applications that require the historical strict rejection
 behavior may compile generated skeletons with `ASN_REJECT_UNKNOWN_EXTENSIONS`;
 this forfeits forward compatibility.
 
+The C APER decoder skips every present unknown addition of an extensible
+`SEQUENCE` before decoding any following field or list item. It discards
+the unknown additions and reports incomplete input for a truncated payload.
+
 APER open types governed by extensible information-object sets retain unknown
 values in an opaque `ANY_t` alternative (`choice.asn1cUnknown`, with a numeric
 suffix if that name is already used). Applications can copy, modify other fields,

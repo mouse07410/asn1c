@@ -51,3 +51,10 @@ UPER. It checks independent golden UPER vectors, compares APER alias encodings
 with the built-in descriptors, rejects invalid NumericString values and
 reserved alphabet codes, and includes a SIZE-constrained NumericString alias
 to verify inherited alphabet mappings.
+
+check-610 covers the APER decoding of SEQUENCE extension additions that the
+grammar does not declare. Two or three unknown additions, with absent bits and
+after a known addition, are in a SEQUENCE that an outer member or another
+SEQUENCE OF item follows. Every vector must decode completely, with the values
+after the SEQUENCE intact. It also rejects a zero-length extension bitmap and
+checks that a truncated later addition reports incomplete input.

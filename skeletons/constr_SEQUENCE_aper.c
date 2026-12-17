@@ -89,28 +89,33 @@ SEQUENCE_decode_extension_members(const asn_codec_ctx_t *ctx,
 }
 
 /*
- * Purpose: Skip the first present extension beyond this schema's known range.
+ * Purpose: Skip every present extension beyond this schema's known range.
  * Original source: Existing SEQUENCE_decode_aper overflow-extension loop.
- * Version: 2026-10-22.
+ * Version: 2026-12-16.
  * Parameters: ctx is the codec context; pd is the input; epmd is the remaining
  *             extension-bitmap cursor.
- * Returns: 0 after consuming the first set overflow bit, or -1 on truncation.
- * Errors: Incomplete or invalid open-type data returns -1.
+ * Returns: RC_OK after consuming every set overflow bit, or the exact status
+ *          from the first open-type skip operation.
+ * Errors: The underlying APER helper reports its decode status directly.
  * Responsible party: asn1c runtime maintainers.
- * History: Extracted while reducing SEQUENCE decoder complexity.
+ * History: Extracted while reducing SEQUENCE decoder complexity. It stopped
+ *          after the first unknown extension, which left the next ones to be
+ *          read as the members that follow the SEQUENCE.
+ *          It skips them all now.
  * Example: Called after known extension members are decoded.
  */
-static int
+static asn_dec_rval_t
 SEQUENCE_skip_extension_overflow(const asn_codec_ctx_t *ctx,
                                  asn_per_data_t *pd, asn_per_data_t *epmd) {
+    asn_dec_rval_t rv = { RC_OK, 0 };
+
     for(;;) {
         int present = per_get_few_bits(epmd, 1);
-        if(present < 0) return 0;
+        if(present < 0) return rv;
         if(present == 0) continue;
-        if(aper_open_type_skip(ctx, pd)) return -1;
-        break;
+        rv = aper_open_type_skip_result(ctx, pd);
+        if(rv.code != RC_OK) return rv;
     }
-    return 0;
 }
 
 /*
@@ -167,9 +172,11 @@ SEQUENCE_decode_extensions_aper(const asn_codec_ctx_t *ctx,
         asn_per_data_t epmd;
 
         if(bmlength < 0) ASN__DECODE_STARVED;
+        /* X.691 section 19.8 encodes at least one extension addition bit. */
+        if(bmlength == 0) ASN__DECODE_FAILED;
         ASN_DEBUG("Extensions %" ASN_PRI_SSIZE " present in %s", bmlength, td->name);
         epres = (uint8_t *)MALLOC((bmlength + 15) >> 3);
-        if(!epres) ASN__DECODE_STARVED;
+        if(!epres) ASN__DECODE_FAILED;
         if(per_get_many_bits(pd, epres, 0, bmlength)) {
             FREEMEM(epres);
             ASN__DECODE_STARVED;
@@ -190,9 +197,10 @@ SEQUENCE_decode_extensions_aper(const asn_codec_ctx_t *ctx,
             FREEMEM(epres);
             return rv;
         }
-        if(SEQUENCE_skip_extension_overflow(ctx, pd, &epmd)) {
+        rv = SEQUENCE_skip_extension_overflow(ctx, pd, &epmd);
+        if(rv.code != RC_OK) {
             FREEMEM(epres);
-            ASN__DECODE_STARVED;
+            return rv;
         }
         FREEMEM(epres);
     }
