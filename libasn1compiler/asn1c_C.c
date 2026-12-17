@@ -5358,7 +5358,8 @@ emit_member_type_selector(arg_t *arg, asn1p_expr_t *expr, asn1c_ioc_table_and_ob
     const char *cfield = constraining_memb->reference->components[1].name;
 
     ssize_t constraining_column = -1;
-    for(size_t cn = 0; cn < opt_ioc->ioct->rows ? opt_ioc->ioct->row[0]->columns : 0;
+    for(size_t cn = 0;
+        cn < (opt_ioc->ioct->rows ? opt_ioc->ioct->row[0]->columns : 0);
         cn++) {
         if(strcmp(cfield, opt_ioc->ioct->row[0]->column[cn].field->Identifier)
            == 0) {

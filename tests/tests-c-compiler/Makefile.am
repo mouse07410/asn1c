@@ -159,3 +159,5 @@ TESTS += check-src/check-609.-gen-UPER.-gen-APER.c
 EXTRA_DIST += check-src/check-609.-gen-UPER.-gen-APER.c
 TESTS += check-src/check-610.-gen-APER.c
 EXTRA_DIST += check-src/check-610.-gen-APER.c
+TESTS += check-src/check-611.c
+EXTRA_DIST += check-src/check-611.c
