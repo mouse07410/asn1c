@@ -1,6 +1,6 @@
 Changes since v1.5.3:
 	* Skip all unknown APER SEQUENCE extension additions before decoding
-	  the enclosing field or next list item. Submitted by Andrea Lacava
+	  the following field or list item. Submitted by Andrea Lacava
 	  (Thecave3) in PR #639. Reported by the OCUDU dApp platform (Tim O'Shea).
 	* Safely emit C object-set OBJECT IDENTIFIER and RELATIVE-OID values
 	  longer than 256 bytes. Reject malformed numeric arcs and overflow

@@ -112,6 +112,19 @@ static const uint8_t trailing_absent[] = {
     0x07
 };
 
+/* Three unknown additions, all present (bitmap 111). */
+static const uint8_t three[] = {
+    0x80, 0x05,
+    0x05, 0xc0,
+    0x01, 0xaa,
+    0x01, 0xbb,
+    0x01, 0xcc,
+    0x07
+};
+
+/* An extension bit with a zero-length addition bitmap is invalid. */
+static const uint8_t zero_bitmap[] = { 0x80, 0x05, 0x80, 0x00 };
+
 int
 main(void) {
 	/* One known addition (flag TRUE), then two unknown (bitmap 111). */
@@ -142,10 +155,17 @@ main(void) {
     KnownOuter_t *known;
     EntryList_t *entries;
     void *partial = 0;
+    void *zero_partial = 0;
     asn_dec_rval_t rv;
 
     check_outer(two, sizeof(two));
     check_outer(trailing_absent, sizeof(trailing_absent));
+    check_outer(three, sizeof(three));
+
+    rv = aper_decode_complete(0, &asn_DEF_Entry, &zero_partial, zero_bitmap,
+                              sizeof(zero_bitmap));
+    if(zero_partial != 0) ASN_STRUCT_FREE(asn_DEF_Entry, zero_partial);
+    assert(rv.code == RC_FAIL);
 
     /* Omit the second addition's last octet and the outer member. */
     rv = aper_decode_complete(0, &asn_DEF_Entry, &partial, two,
