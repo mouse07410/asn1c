@@ -2818,6 +2818,12 @@ Current limitations:
 \begin{itemize}
 \item IOC table analysis is best-effort; complex constraint expressions may be incomplete
 \item Some rare IOC usage patterns may not be fully analyzed
+\item C object-set \texttt{OBJECT IDENTIFIER} and \texttt{RELATIVE-OID}
+      values in numeric notation support up to 64 arcs and require each
+      encoded subidentifier to fit in an unsigned 64-bit integer. For
+      \texttt{OBJECT IDENTIFIER}, this also applies to the first two arcs
+      after they are combined. Encodings exceeding 256 bytes are supported
+      within these limits.
 \item Generated code should be tested to verify all required types are present
 \end{itemize}
 
