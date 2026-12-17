@@ -1,4 +1,8 @@
 Changes since v1.5.3:
+	* Safely emit C object-set OBJECT IDENTIFIER and RELATIVE-OID values
+	  longer than 256 bytes. Reject malformed numeric arcs and overflow
+	  before generating their initializers. Thanks to Javier (mr-j0nes)
+	  for the fix and original regression test (PR #638).
 	* Fix libm linking in the standalone native INTEGER tests and make the
 	  suite usable with separate build directories and source archives.
 	  Reported by mr-j0nes in issue #631.
