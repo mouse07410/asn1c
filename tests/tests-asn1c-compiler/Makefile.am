@@ -22,6 +22,7 @@ CLEANFILES += check-pdu-collection-leak.log
 CLEANFILES += check-save-deps-leak.log
 CLEANFILES += check-save-filename-leak.log
 CLEANFILES += check-constant-file-leak.log
+CLEANFILES += check-defined-object-class.log
 
 # The structured-diagnostics test exercises the core libraries directly.
 AM_CPPFLAGS =                       \
@@ -33,6 +34,15 @@ AM_CPPFLAGS =                       \
 check_PROGRAMS = check-diag check-bless-size
 check_diag_SOURCES = check-diag.c
 check_diag_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler.la \
+    $(top_builddir)/libasn1fix/libasn1fix.la \
+    $(top_builddir)/libasn1print/libasn1print.la \
+    $(top_builddir)/libasn1parser/libasn1parser.la \
+    $(top_builddir)/libasn1common/libasn1common.la -lm
+check_PROGRAMS += check-defined-object-class
+check_defined_object_class_SOURCES = check-defined-object-class.c
+check_defined_object_class_CFLAGS = $(AM_CFLAGS) $(TESTSUITE_CFLAGS)
+check_defined_object_class_LDFLAGS = $(TESTSUITE_CFLAGS)
+check_defined_object_class_LDADD = $(top_builddir)/libasn1compiler/libasn1compiler.la \
     $(top_builddir)/libasn1fix/libasn1fix.la \
     $(top_builddir)/libasn1print/libasn1print.la \
     $(top_builddir)/libasn1parser/libasn1parser.la \
@@ -122,7 +132,7 @@ check-xer-text-bitstring.sh.log check-issue-592.sh.log \
 check-standard-module-order.sh.log check-reversed-ranges.sh.log \
 check-boundary-ranges.sh.log check-tag-debug.sh.log \
 check-external-tags.sh.log check-parser-column.sh.log check-diag.log \
-check-bless-size.log: $(ASN1C)
+check-bless-size.log check-defined-object-class.log: $(ASN1C)
 
 # Automake omits its generated recipe when a test log is named literally in a
 # single-target rule; keep the prerequisite rule and let it merge.
@@ -155,3 +165,4 @@ EXTRA_DIST += $(srcdir)/check-pdu-collection-leak.c
 EXTRA_DIST += $(srcdir)/check-save-deps-leak.c
 EXTRA_DIST += $(srcdir)/check-save-filename-leak.c
 EXTRA_DIST += $(srcdir)/check-constant-file-leak.c
+EXTRA_DIST += $(srcdir)/check-defined-object-class.c

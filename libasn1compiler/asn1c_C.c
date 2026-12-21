@@ -55,6 +55,7 @@ static int asn1c_lang_C_type_SET_def(arg_t *arg, asn1c_ioc_table_and_objset_t *o
 static int asn1c_lang_C_type_CHOICE_def(arg_t *arg);
 static int asn1c_lang_C_type_SEx_OF_def(arg_t *arg, int seq_of);
 static int asn1c_lang_C_OpenType(arg_t *arg, asn1c_ioc_table_and_objset_t *opt_ioc, const char *column_name);
+static int asn1c_reject_object_class_type(arg_t *arg, asn1p_expr_t *expr);
 static int _print_tag(arg_t *arg, const struct asn1p_type_tag_s *tag, int member_tag);
 static int compute_extensions_start(asn1p_expr_t *expr);
 static int expr_break_recursion(arg_t *arg, asn1p_expr_t *expr);
@@ -1511,6 +1512,8 @@ asn1c_lang_C_type_SEx_OF(arg_t *arg) {
 	asn1p_expr_t *memb = TQ_FIRST(&expr->members);
 	int saved_target = arg->target->target;
 
+	if(memb && asn1c_reject_object_class_type(arg, memb)) return -1;
+
 	asn1c_ioc_table_and_objset_t memb_ioc = {0,0,0};
 	(void)compute_member_ioc(arg, memb, &memb_ioc);  /* best effort */
 
@@ -2247,9 +2250,41 @@ asn1c_lang_C_type_REFERENCE_Value(arg_t *arg) {
 	return 0;
 }
 
+/*
+ * Return 1 when expr's terminal declared type is an Information Object Class
+ * definition. Used to reject a class reference where a Type is required.
+ */
+static int
+asn1c_expr_is_object_class_target(arg_t *arg, asn1p_expr_t *expr) {
+	asn1p_expr_t *terminal;
+
+	if(!expr || expr->expr_type != A1TC_REFERENCE || !expr->reference)
+		return 0;
+	if(!expr->module) return 0;
+	terminal = WITH_MODULE_NAMESPACE(
+		expr->module, expr_ns,
+		asn1f_find_terminal_type_ex(arg->asn, expr_ns, expr));
+	if(!terminal) return 0;
+	return terminal->meta_type == AMT_OBJECTCLASS
+	       && terminal->expr_type == A1TC_CLASSDEF;
+}
+
+static int
+asn1c_reject_object_class_type(arg_t *arg, asn1p_expr_t *expr) {
+	const char *name;
+
+	if(!asn1c_expr_is_object_class_target(arg, expr)) return 0;
+	name = expr->reference ? asn1p_ref_string(expr->reference)
+	                       : (expr->Identifier ? expr->Identifier : "<unnamed>");
+	FATAL("Defined object class reference %s cannot be used as a type at line %d",
+	      name, expr->_lineno);
+	return -1;
+}
+
 int
 asn1c_lang_C_type_REFERENCE(arg_t *arg) {
 	asn1p_ref_t *ref;
+	int is_class_reference;
 
 	ref = arg->expr->reference;
 	if(ref->components[ref->comp_count-1].name[0] == '&') {
@@ -2289,6 +2324,15 @@ asn1c_lang_C_type_REFERENCE(arg_t *arg) {
 		return ret;
 	}
 
+	/*
+	 * A module-level defined object class reference names a class for
+	 * Reference.&field access and has no runtime type descriptor of its own.
+	 */
+	is_class_reference =
+		asn1c_expression_is_defined_object_class_reference(arg, arg->expr);
+	if(is_class_reference < 0) return -1;
+	if(is_class_reference > 0) return 0;
+	if(asn1c_reject_object_class_type(arg, arg->expr)) return -1;
 
 	return asn1c_lang_C_type_SIMPLE_TYPE(arg);
 }

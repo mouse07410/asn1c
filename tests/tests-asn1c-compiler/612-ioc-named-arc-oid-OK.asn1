@@ -1,0 +1,199 @@
+-- OK: Standard OBJECT IDENTIFIER/RELATIVE-OID value forms and defined
+-- object class references (X.680 §32.3-§32.6/§33.3, X.681 §9.1-§9.2).
+
+NamedArcOid DEFINITIONS AUTOMATIC TAGS ::=
+BEGIN
+
+-- Same-module value definitions used by the named-arc forms.
+arcThree INTEGER ::= 3
+arcNine INTEGER ::= 9
+iso INTEGER ::= 5
+
+-- Leading OBJECT IDENTIFIER DefinedValue prefix and its base.
+prefixOid OBJECT IDENTIFIER ::= { iso identifiedorganization(arcThree) }
+prefixComponentOid OBJECT IDENTIFIER ::= { prefixOid example(0) }
+
+-- X.660 root secondary NameForms (each root name maps only at the root
+-- position) and root-name precedence over the local value assignment named
+-- iso (X.680 §32.8).
+rootNameOid OBJECT IDENTIFIER ::= { iso 7 }
+rootPrecedenceOid OBJECT IDENTIFIER ::= { iso arcNine }
+ituRootNameOid OBJECT IDENTIFIER ::= { itu-t 3 }
+ccittRootNameOid OBJECT IDENTIFIER ::= { ccitt 4 }
+isoRootNameOid OBJECT IDENTIFIER ::= { iso 5 }
+jointItuRootNameOid OBJECT IDENTIFIER ::= { joint-iso-itu-t 1 }
+jointCcittRootNameOid OBJECT IDENTIFIER ::= { joint-iso-ccitt 2 }
+
+-- NameAndNumberForm with number and integer value reference, real bare
+-- NumberForm integer value reference, and absolute-position RELATIVE-OID
+-- DefinedValue splice.
+nameNumberOid OBJECT IDENTIFIER ::=
+    { iso(1) identifiedorganization(3) example(4) }
+intRefNameNumOid OBJECT IDENTIFIER ::=
+    { iso(1) identifiedorganization(arcThree) example(arcNine) }
+nameFormIntRefOid OBJECT IDENTIFIER ::=
+    { iso(1) identifiedorganization(arcThree) 11 }
+bareIntRefOid OBJECT IDENTIFIER ::=
+    { iso(1) identifiedorganization(3) arcThree }
+
+-- ATV_STRING value representation parity for OBJECT IDENTIFIER and
+-- RELATIVE-OID (the parser accepts a quoted string value buffer).
+quotedOid OBJECT IDENTIFIER ::= "{ 1 2 3 }"
+
+-- RELATIVE-OID value forms: DefinedValue component, NumberForm integer
+-- value reference and NameAndNumberForm.
+relComponent RELATIVE-OID ::= { 5 6 }
+relValue RELATIVE-OID ::= { arcNine 8 example(arcNine) }
+relDefined RELATIVE-OID ::= { relComponent 7 }
+relNumeric RELATIVE-OID ::= { 9 8 9 }
+quotedRel RELATIVE-OID ::= "{ 5 6 8 }"
+
+-- Equivalent named and numeric absolute OIDs for selection comparisons.
+namedArcOid OBJECT IDENTIFIER ::= { iso(1) identifiedorganization(3) example(0) }
+numericArcOid OBJECT IDENTIFIER ::= { 1 3 0 }
+differentArcOid OBJECT IDENTIFIER ::= { 1 3 1 }
+
+-- Absolute-position RELATIVE-OID DefinedValue splice.
+absRelSpliceOid OBJECT IDENTIFIER ::= { iso relComponent example(0) }
+
+-- A single-hop defined object class reference and a two-hop chain.
+CHAIN-BASE ::= CLASS {
+    &id OBJECT IDENTIFIER UNIQUE,
+    &Type
+}
+SINGLE-REF ::= CHAIN-BASE
+CHAIN-MID ::= CHAIN-BASE
+CHAIN-TOP ::= CHAIN-MID
+chainOid OBJECT IDENTIFIER ::= { iso 3 42 }
+
+OCLASS ::= CLASS {
+    &id OBJECT IDENTIFIER UNIQUE,
+    &Type
+}
+
+AllFormsSet OCLASS ::= {
+    { &id rootNameOid, &Type UTF8String } |
+    { &id rootPrecedenceOid, &Type OCTET STRING } |
+    { &id nameNumberOid, &Type BOOLEAN } |
+    { &id intRefNameNumOid, &Type IA5String } |
+    { &id nameFormIntRefOid, &Type PrintableString } |
+    { &id prefixComponentOid, &Type NumericString } |
+    { &id absRelSpliceOid, &Type VisibleString } |
+    { &id bareIntRefOid, &Type UTF8String } |
+    { &id quotedOid, &Type UTF8String }
+}
+
+AllFormsSeq ::= SEQUENCE {
+    formId OCLASS.&id({AllFormsSet}),
+    formVal OCLASS.&Type({AllFormsSet}{@formId})
+}
+
+RootNameSet OCLASS ::= {
+    { &id ituRootNameOid, &Type UTF8String } |
+    { &id ccittRootNameOid, &Type OCTET STRING } |
+    { &id isoRootNameOid, &Type BOOLEAN } |
+    { &id jointItuRootNameOid, &Type IA5String } |
+    { &id jointCcittRootNameOid, &Type PrintableString }
+}
+RootNameSeq ::= SEQUENCE {
+    rootNameId OCLASS.&id({RootNameSet}),
+    rootNameVal OCLASS.&Type({RootNameSet}{@rootNameId})
+}
+
+NamedEquivSet OCLASS ::= {
+    { &id namedArcOid, &Type UTF8String }
+}
+NumericEquivSet OCLASS ::= {
+    { &id numericArcOid, &Type UTF8String }
+}
+
+NamedEquivSeq ::= SEQUENCE {
+    namedId OCLASS.&id({NamedEquivSet}),
+    namedVal OCLASS.&Type({NamedEquivSet}{@namedId})
+}
+NumericEquivSeq ::= SEQUENCE {
+    numericId OCLASS.&id({NumericEquivSet}),
+    numericVal OCLASS.&Type({NumericEquivSet}{@numericId})
+}
+
+RCLASS ::= CLASS {
+    &rid RELATIVE-OID UNIQUE,
+    &Type
+}
+RelNamedSet RCLASS ::= {
+    { &rid relValue, &Type UTF8String }
+}
+RelNumericSet RCLASS ::= {
+    { &rid relNumeric, &Type UTF8String }
+}
+RelDefinedSet RCLASS ::= {
+    { &rid relDefined, &Type OCTET STRING } |
+    { &rid quotedRel, &Type VisibleString }
+}
+
+RelNamedSeq ::= SEQUENCE {
+    relNamedId RCLASS.&rid({RelNamedSet}),
+    relNamedVal RCLASS.&Type({RelNamedSet}{@relNamedId})
+}
+RelNumericSeq ::= SEQUENCE {
+    relNumericId RCLASS.&rid({RelNumericSet}),
+    relNumericVal RCLASS.&Type({RelNumericSet}{@relNumericId})
+}
+RelDefinedSeq ::= SEQUENCE {
+    relDefinedId RCLASS.&rid({RelDefinedSet}),
+    relDefinedVal RCLASS.&Type({RelDefinedSet}{@relDefinedId})
+}
+
+SingleSet SINGLE-REF ::= {
+    { &id chainOid, &Type OCTET STRING }
+}
+ChainSet CHAIN-TOP ::= {
+    { &id chainOid, &Type UTF8String }
+}
+
+SingleUse ::= SEQUENCE {
+    singleId SINGLE-REF.&id({SingleSet}),
+    singleVal SINGLE-REF.&Type({SingleSet}{@singleId})
+}
+ChainUse ::= SEQUENCE {
+    chainId CHAIN-TOP.&id({ChainSet}),
+    chainVal CHAIN-TOP.&Type({ChainSet}{@chainId})
+}
+
+END
+
+ImportedOidModule DEFINITIONS AUTOMATIC TAGS ::=
+BEGIN
+
+IMPORTS prefixOid, relComponent FROM NamedArcOid;
+
+-- The imported prefixOid resolves its nested arcThree in the exporting
+-- module's namespace, not this importing module's namespace.
+importedOid OBJECT IDENTIFIER ::= { prefixOid example(1) }
+importedRel RELATIVE-OID ::= { relComponent 4 }
+
+IMPORT-CLASS ::= CLASS {
+    &id OBJECT IDENTIFIER UNIQUE,
+    &Type
+}
+ImportedSet IMPORT-CLASS ::= {
+    { &id importedOid, &Type UTF8String }
+}
+ImportedSeq ::= SEQUENCE {
+    importedId IMPORT-CLASS.&id({ImportedSet}),
+    importedVal IMPORT-CLASS.&Type({ImportedSet}{@importedId})
+}
+
+IMPORT-REL-CLASS ::= CLASS {
+    &rid RELATIVE-OID UNIQUE,
+    &Type
+}
+ImportedRelSet IMPORT-REL-CLASS ::= {
+    { &rid importedRel, &Type OCTET STRING }
+}
+ImportedRelSeq ::= SEQUENCE {
+    importedRelId IMPORT-REL-CLASS.&rid({ImportedRelSet}),
+    importedRelVal IMPORT-REL-CLASS.&Type({ImportedRelSet}{@importedRelId})
+}
+
+END
