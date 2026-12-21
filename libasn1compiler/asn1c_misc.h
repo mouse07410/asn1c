@@ -83,4 +83,13 @@ enum asn1c_fitsfloat_e asn1c_REAL_fits(arg_t *arg, asn1p_expr_t *expr);
  */
 asn1p_expr_t *asn1c_find_parent_parameterized_type(asn1p_t *asn, asn1p_expr_t *spec);
 
+/*
+ * Recognize a module-level ObjectClassAssignment to a DefinedObjectClass or
+ * ParameterizedObjectClass (X.681 §9.1-§9.2), following chains of such
+ * references. Returns 1 when recognized, 0 otherwise, or -1 after reporting
+ * a cyclic/unresolvable chain.
+ */
+int asn1c_expression_is_defined_object_class_reference(arg_t *arg,
+                                                       asn1p_expr_t *expr);
+
 #endif	/* ASN1_COMPILER_MISC_H */

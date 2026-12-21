@@ -65,6 +65,102 @@ asn1c_prefix_get() {
 }
 
 /*
+ * Return 1 when expr is a module-level ObjectClassAssignment whose RHS is a
+ * DefinedObjectClass or ParameterizedObjectClass reference (X.681 §9.1-§9.2)
+ * resolving through a chain of such assignments to an Information Object
+ * Class definition. Returns 0 for every other expression and -1 after
+ * reporting a cyclic or unresolvable reference chain. All lookups use the
+ * expression's module namespace.
+ */
+int
+asn1c_expression_is_defined_object_class_reference(arg_t *arg,
+                                                   asn1p_expr_t *expr) {
+    enum { OID_CLASS_REF_DEPTH = 64 };
+    asn1p_expr_t *seen[OID_CLASS_REF_DEPTH];
+    asn1p_expr_t *cur = expr;
+    asn1p_t *asn;
+    int depth = 0;
+
+    if(!arg) return 0;
+    asn = arg->asn;
+    if(!asn || !expr) return 0;
+    for(;;) {
+        asn1p_expr_t *next;
+        int saved_errno;
+
+        if(cur->meta_type == AMT_OBJECTCLASS
+           && cur->expr_type == A1TC_CLASSDEF) {
+            return depth > 0 ? 1 : 0;
+        }
+        if(cur->meta_type != AMT_TYPEREF
+           || cur->expr_type != A1TC_REFERENCE
+           || cur->parent_expr != NULL
+           || cur->tag.tag_class != TC_NOCLASS
+           || cur->constraints != NULL
+           || cur->combined_constraints != NULL
+           || cur->lhs_params != NULL
+           || cur->reference == NULL) {
+            return 0;
+        }
+        if(depth >= OID_CLASS_REF_DEPTH) {
+            asn1p_expr_t *saved_expr = arg->expr;
+            arg->expr = cur;
+            FATAL("Defined object class reference chain too deep at %s line %d",
+                  cur->Identifier ? cur->Identifier : "<unnamed>",
+                  cur->_lineno);
+            arg->expr = saved_expr;
+            errno = ELOOP;
+            return -1;
+        }
+        for(int i = 0; i < depth; i++) {
+            if(seen[i] == cur) {
+                asn1p_expr_t *saved_expr = arg->expr;
+                arg->expr = cur;
+                FATAL("Circular defined object class reference %s at line %d",
+                      cur->Identifier ? cur->Identifier : "<unnamed>",
+                      cur->_lineno);
+                arg->expr = saved_expr;
+                errno = ELOOP;
+                return -1;
+            }
+        }
+        seen[depth++] = cur;
+
+        next = cur->reference->ref_expr;
+        if(next == NULL) {
+            if(cur->module == NULL) return 0;
+            saved_errno = errno;
+            errno = 0;
+            next = WITH_MODULE_NAMESPACE(
+                cur->module, expr_ns,
+                asn1f_lookup_symbol_ex(asn, expr_ns, cur,
+                                       cur->reference));
+            if(next == NULL) {
+                int lookup_errno = errno;
+                asn1p_expr_t *saved_expr;
+                if(lookup_errno == EEXIST) {
+                    /* A -fknown-extern-type target is not a local class. */
+                    errno = saved_errno;
+                    return 0;
+                }
+                saved_expr = arg->expr;
+                arg->expr = cur;
+                FATAL("Cannot resolve defined object class reference %s at line %d%s%s",
+                      cur->Identifier ? cur->Identifier : "<unnamed>",
+                      cur->_lineno,
+                      lookup_errno ? ": " : "",
+                      lookup_errno ? strerror(lookup_errno) : "");
+                arg->expr = saved_expr;
+                errno = lookup_errno ? lookup_errno : saved_errno;
+                return -1;
+            }
+            errno = saved_errno;
+        }
+        cur = next;
+    }
+}
+
+/*
  * Find the parent parameterized type for a specialization.
  * When a parameterized type is instantiated with parameters, a "fork"
  * (specialization) is created. This specialization has spec_index >= 0.
