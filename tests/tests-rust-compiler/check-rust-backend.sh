@@ -292,9 +292,11 @@ for runtime_asset in symlink-runtime fifo-runtime; do
     asset_runtime="$asset_skeletons/rust/asn1c-runtime"
     asset_output="$test_tmp/$runtime_asset-output"
     runtime_source="$top_srcdir/rust/asn1c-runtime"
-    mkdir -p "$asset_runtime"
-    cp -R "$runtime_source/Cargo.toml" "$runtime_source/README.md" \
-        "$runtime_source/LICENSE" "$runtime_source/src" "$asset_runtime/"
+    # Create writable fixture directories even when distcheck uses read-only sources.
+    mkdir -p "$asset_runtime/src"
+    cp "$runtime_source/Cargo.toml" "$runtime_source/README.md" \
+        "$runtime_source/LICENSE" "$asset_runtime/"
+    cp "$runtime_source"/src/*.rs "$asset_runtime/src/"
     cp -R "$rust_out" "$asset_output"
     rm "$asset_runtime/src/ber.rs"
     if [ "$runtime_asset" = symlink-runtime ]; then
