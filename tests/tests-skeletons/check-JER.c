@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <asn_application.h>
+#include <asn_internal.h>
 #include <OCTET_STRING.h>
 #include <BIT_STRING.h>
 #include <BOOLEAN.h>
@@ -12,6 +13,7 @@
 #include <UniversalString.h>
 #include <jer_decoder.h>
 #include <jer_encoder.h>
+#include <xer_decoder.h>
 
 /* Forward declaration for OCTET_STRING JER decoders */
 asn_dec_rval_t OCTET_STRING_decode_jer_utf8(
@@ -713,6 +715,53 @@ test_containing_constraint_depth(void) {
     assert(asn_check_constraints_with_syntax(&descriptor, &depth, ATS_JER, NULL, NULL) == 0);
 }
 
+/*
+ * Verify allocation boundaries using counts alone. Input: element width in bytes.
+ * Returns: none. Assertion failures abort; no exceptions.
+ * Source: wide-string allocation regression, 2027-01-01, asn1c maintainers.
+ * History: added SIZE_MAX boundary coverage. Example: run check-JER.
+ */
+static void
+test_wcs_allocation_size(size_t width) {
+    const size_t max_slots = SIZE_MAX / width;
+    size_t bytes = 0;
+
+    assert(asn_wcs_allocation_size(0, width, &bytes) == 0 && bytes == width);
+    assert(asn_wcs_allocation_size(max_slots - 1, width, &bytes) == 0);
+    assert(bytes == max_slots * width);
+    assert(asn_wcs_allocation_size(max_slots, width, &bytes) == -1);
+    assert(asn_wcs_allocation_size(SIZE_MAX, width, &bytes) == -1);
+    assert(asn_wcs_allocation_size(0, 0, &bytes) == -1);
+    assert(asn_wcs_allocation_size(0, width, NULL) == -1);
+    assert(bytes == max_slots * width);
+}
+
+/*
+ * Verify ordinary XER and JER wide-string decoding and terminators.
+ * Inputs: descriptor selects the string type, xml is its XER value, and width
+ * is its encoded character width. Returns: none; assertions abort on failure.
+ * Source: wide-string allocation regression, 2027-01-01, asn1c maintainers.
+ * History: added shared decoder coverage. Example: run check-JER.
+ */
+static void
+test_wide_string_decode(const asn_TYPE_descriptor_t *descriptor, const char *xml, size_t width) {
+    static const char json[] = "\"\xc3\xa9\"";
+    static const uint8_t expected[] = {0, 0, 0, 0xe9, 0, 0, 0, 0};
+    unsigned syntax;
+
+    for(syntax = 0; syntax < 2; syntax++) {
+        void *decoded = NULL;
+        asn_dec_rval_t rv = syntax ? xer_decode(NULL, descriptor, &decoded, xml, strlen(xml))
+                                   : jer_decode(NULL, descriptor, &decoded, json, sizeof(json) - 1);
+        const OCTET_STRING_t *value = decoded;
+
+        assert(rv.code == RC_OK && value);
+        assert(value->size == width);
+        assert(memcmp(value->buf, expected + 4 - width, 2 * width) == 0);
+        ASN_STRUCT_FREE(*descriptor, decoded);
+    }
+}
+
 int
 main(void) {
     printf("Running JER (JSON Encoding Rules) decoding tests...\n");
@@ -720,6 +769,10 @@ main(void) {
     test_jer_decode_boolean_literals();
     test_jer_decode_small_json();
     test_jer_bmp_and_universal_string_escaping();
+    test_wcs_allocation_size(sizeof(uint16_t));
+    test_wcs_allocation_size(sizeof(uint32_t));
+    test_wide_string_decode(&asn_DEF_BMPString, "<BMPString>\xc3\xa9</BMPString>", 2);
+    test_wide_string_decode(&asn_DEF_UniversalString, "<UniversalString>\xc3\xa9</UniversalString>", 4);
     test_jer_character_escapes();
     test_containing_constraint_depth();
     test_jer_decode_large_json();

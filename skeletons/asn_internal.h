@@ -22,6 +22,25 @@ typedef enum asn_type_kind {
 
 #include "asn_application.h"	/* Application-visible API */
 
+/*
+ * Compute a count-plus-terminator allocation without wrapping size_t.
+ * Parameters: count is the payload element count, element_size is each
+ * element's byte width, and bytes receives the checked allocation size.
+ * Returns 0 on success or -1 when the arguments cannot be represented.
+ * Source: ASN.1 runtime allocation hardening, 2027-01-01. Responsible party:
+ * asn1c maintainers. Example: asn_wcs_allocation_size(length, sizeof(*wcs), &size).
+ */
+static inline int
+asn_wcs_allocation_size(size_t count, size_t element_size, size_t *bytes) {
+    size_t quotient;
+
+    if(!bytes || !element_size) return -1;
+    quotient = SIZE_MAX / element_size;
+    if(!quotient || count > quotient - 1) return -1;
+    *bytes = (count + 1) * element_size;
+    return 0;
+}
+
 #ifndef	__NO_ASSERT_H__		/* Include assert.h only for internal use. */
 #include <assert.h>		/* for assert() macro */
 #endif

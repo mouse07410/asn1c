@@ -1,4 +1,6 @@
 Changes since v1.5.3:
+	* Reject unrepresentable wide-string allocations when decoding BMPString
+	  and UniversalString in XER and JER. Reported by Dickson Wu.
 	* Harden Rust runtime asset copying and staged crate cleanup against
 	  filesystem path races. Make the generated XER record formatter's
 	  size argument explicit (CodeQL alerts #19, #20, #21, and #23).

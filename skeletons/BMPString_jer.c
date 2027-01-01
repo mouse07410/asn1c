@@ -8,6 +8,14 @@
 #include <UTF8String.h>
 #include <jer_string.h>
 
+/*
+ * Decode a BMPString JER value into its wide-character representation.
+ * opt_codec_ctx supplies decoder limits; td describes the type; sptr receives it.
+ * constraints supplies the JER constraints; buf_ptr and size describe
+ * the input bytes. Returns decode status and consumed bytes; no exceptions.
+ * Source: asn1c string codec, 2027-01-01. Responsible party: asn1c maintainers.
+ * History: checked wide-string allocation. Example: called by jer_decode.
+ */
 asn_dec_rval_t
 BMPString_decode_jer(const asn_codec_ctx_t *opt_codec_ctx,
                      const asn_TYPE_descriptor_t *td,
@@ -23,6 +31,7 @@ BMPString_decode_jer(const asn_codec_ctx_t *opt_codec_ctx,
          */
         uint32_t *wcs;
         size_t wcs_len;
+        size_t allocation_size;
         UTF8String_t *st;
 
         assert(*sptr);
@@ -30,8 +39,14 @@ BMPString_decode_jer(const asn_codec_ctx_t *opt_codec_ctx,
         assert(st->buf);
         wcs_len = UTF8String_to_wcs(st, 0, 0);
 
-        wcs = (uint32_t *)MALLOC(4 * (wcs_len + 1));
+        if(asn_wcs_allocation_size(wcs_len, sizeof(*wcs), &allocation_size)) {
+            rc.code = RC_FAIL;
+            rc.consumed = 0;
+            return rc;
+        }
+        wcs = (uint32_t *)MALLOC(allocation_size);
         if(wcs == 0 || UTF8String_to_wcs(st, wcs, wcs_len) != wcs_len) {
+            FREEMEM(wcs);
             rc.code = RC_FAIL;
             rc.consumed = 0;
             return rc;
@@ -55,7 +70,13 @@ BMPString_decode_jer(const asn_codec_ctx_t *opt_codec_ctx,
                 *((uint8_t *)dstwc + 0) = wch >> 8;
                 *((uint8_t *)dstwc + 1) = wch;
             }
-            dstwc = (uint16_t *)REALLOC(wcs, 2 * (wcs_len + 1));
+            if(asn_wcs_allocation_size(wcs_len, sizeof(*dstwc), &allocation_size)) {
+                FREEMEM(wcs);
+                rc.code = RC_FAIL;
+                rc.consumed = 0;
+                return rc;
+            }
+            dstwc = (uint16_t *)REALLOC(wcs, allocation_size);
             if(!dstwc) {
                 FREEMEM(wcs);
                 rc.code = RC_FAIL;
