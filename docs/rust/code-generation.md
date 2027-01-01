@@ -215,6 +215,18 @@ artifacts, and `Cargo.lock` cause refusal; the generator preserves them. A
 valid prior generated crate is replaced as a unit after staging succeeds.
 Failure cleanup keeps the old crate or publishes the complete new crate.
 
+Rust crate generation uses POSIX directory descriptors when copying runtime
+assets and cleaning up stages and backups. The writer opens the runtime root
+and its `src` directory without following links at those entries. It opens
+each asset without following a link or blocking on a FIFO, then checks that
+the opened object is a regular file before copying from it. Cleanup uses open
+parent directories to enumerate and remove children. It can remove a link
+entry inside the private tree without following it to its target.
+
+Generate into a workspace where other users cannot modify the destination
+parent or its ancestors. Publication and ownership checks still resolve the
+destination by path.
+
 The local runtime copy isolates generated crates from a globally installed
 runtime update. Start with no runtime dependencies if the first slice can meet
 its requirements. If later codecs need external crates, review each dependency
