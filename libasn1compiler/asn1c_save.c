@@ -120,8 +120,19 @@ asn1c__save_library_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
 	safe_fprintf(mkf, "ASN_MODULE_SRCS=");
 	TQ_FOR(mod, &(arg->asn->modules), mod_next) {
 		TQ_FOR(arg->expr, &(mod->members), next) {
+			int is_class_reference;
+
 			/* Skip encoding instructions */
 			if(arg->expr->_mark & TM_ENCODING_INSTRUCTION) continue;
+
+			is_class_reference =
+				asn1c_expression_is_defined_object_class_reference(
+					arg, arg->expr);
+			if(is_class_reference < 0) {
+				fclose(mkf);
+				return -1;
+			}
+			if(is_class_reference > 0) continue;
 			
 			/* Skip types that are not PDU dependencies if -fgen-only-pdu-deps is set */
 			if((arg->flags & A1C_GEN_ONLY_PDU_DEPS) && 
@@ -141,8 +152,19 @@ asn1c__save_library_makefile(arg_t *arg, const asn1c_dep_chainset *deps,
 	safe_fprintf(mkf, "\n\nASN_MODULE_HDRS=");
 	TQ_FOR(mod, &(arg->asn->modules), mod_next) {
 		TQ_FOR(arg->expr, &(mod->members), next) {
+			int is_class_reference;
+
 			/* Skip encoding instructions */
 			if(arg->expr->_mark & TM_ENCODING_INSTRUCTION) continue;
+
+			is_class_reference =
+				asn1c_expression_is_defined_object_class_reference(
+					arg, arg->expr);
+			if(is_class_reference < 0) {
+				fclose(mkf);
+				return -1;
+			}
+			if(is_class_reference > 0) continue;
 			
 			/* Skip types that are not PDU dependencies if -fgen-only-pdu-deps is set */
 			if((arg->flags & A1C_GEN_ONLY_PDU_DEPS) && 
@@ -538,10 +560,22 @@ asn1c_save_compiled_output(arg_t *arg, const char *datadir, const char *destdir,
                 datadir);
         }
 
+        ret = 0;
         TQ_FOR(mod, &(arg->asn->modules), mod_next) {
             TQ_FOR(arg->expr, &(mod->members), next) {
+                int is_class_reference;
+
                 /* Skip encoding instructions */
                 if(arg->expr->_mark & TM_ENCODING_INSTRUCTION) continue;
+
+                is_class_reference =
+                    asn1c_expression_is_defined_object_class_reference(
+                        arg, arg->expr);
+                if(is_class_reference < 0) {
+                    ret = -1;
+                    break;
+                }
+                if(is_class_reference > 0) continue;
                 
                 /* Skip types that are not PDU dependencies if -fgen-only-pdu-deps is set */
                 if((arg->flags & A1C_GEN_ONLY_PDU_DEPS) && 
@@ -556,6 +590,7 @@ asn1c_save_compiled_output(arg_t *arg, const char *datadir, const char *destdir,
                     if(ret) break;
                 }
             }
+            if(ret) break;
         }
 
         /*
@@ -563,7 +598,7 @@ asn1c_save_compiled_output(arg_t *arg, const char *datadir, const char *destdir,
          */
         if((arg->flags & A1C_PRINT_COMPILED)
            || (arg->flags & A1C_OMIT_SUPPORT_CODE)) {
-            ret = 0;    /* Success */
+            /* Preserve an earlier failure; return already holds 0 on success. */
             break;
         }
 
@@ -940,7 +975,7 @@ asn1c_copy_over(arg_t *arg, const char *destdir, const char *path,
 static int
 generate_pdu_collection_file(arg_t *arg, const char *destdir) {
     abuf *buf = generate_pdu_collection(arg);
-    assert(buf);
+    if(buf == NULL) return -1;
 
     FILE *fp = asn1c_open_file(destdir, "pdu_collection", ".c", 0);
 	if(fp == NULL) {
@@ -979,9 +1014,19 @@ generate_pdu_collection(arg_t *arg) {
 
     TQ_FOR(mod, &(arg->asn->modules), mod_next) {
         TQ_FOR(arg->expr, &(mod->members), next) {
+            int is_class_reference;
+
             /* Skip encoding instructions */
             if(arg->expr->_mark & TM_ENCODING_INSTRUCTION) continue;
-            
+
+            is_class_reference =
+                asn1c_expression_is_defined_object_class_reference(
+                    arg, arg->expr);
+            if(is_class_reference < 0) {
+                abuf_free(buf);
+                return NULL;
+            }
+            if(is_class_reference > 0) continue;
             if(include_type_to_pdu_collection(arg) == TI_NOT_INCLUDED) continue;
             abuf_printf(buf,
                         "extern struct asn_TYPE_descriptor_s "
@@ -995,8 +1040,18 @@ generate_pdu_collection(arg_t *arg) {
     TQ_FOR(mod, &(arg->asn->modules), mod_next) {
         int mod_printed = 0;
         TQ_FOR(arg->expr, &(mod->members), next) {
+            int is_class_reference;
+
             /* Skip encoding instructions */
             if(arg->expr->_mark & TM_ENCODING_INSTRUCTION) continue;
+            is_class_reference =
+                asn1c_expression_is_defined_object_class_reference(
+                    arg, arg->expr);
+            if(is_class_reference < 0) {
+                abuf_free(buf);
+                return NULL;
+            }
+            if(is_class_reference > 0) continue;
             switch(include_type_to_pdu_collection(arg)) {
             case TI_NOT_INCLUDED:
                 continue;

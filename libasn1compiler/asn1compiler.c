@@ -3,11 +3,15 @@
 #include "asn1c_out.h"
 #include "asn1c_save.h"
 #include "asn1c_ioc.h"
+#include "asn1c_misc.h"
 #include "asn1c_naming.h"
 #include "asn1c_encoding.h"
 #include "asn1c_constraint.h"
 #include "asn1c_rust.h"
 #include <asn1fix_export.h>
+
+/* Sticky error from defined-object-class filtering during PDU dependency mark. */
+static int asn1c_dependency_error;
 
 /* Global integer native storage policy; see asn1compiler.h */
 asn_integer_native_type_e asn1c_integer_native_type = AINT_NATIVE_AUTO;
@@ -296,7 +300,9 @@ asn1c_prepare_dependencies(arg_t *arg, enum asn1c_flags flags) {
 			FATAL("-flist-deps requires -pdu={all|auto|Type} option");
 			return -1;
 		}
+		asn1c_dependency_error = 0;
 		asn1c_mark_pdu_dependencies(arg);
+		if(asn1c_dependency_error < 0) return -1;
 		TQ_FOR(module, &arg->asn->modules, mod_next) {
 			TQ_FOR(arg->expr, &module->members, next) {
 				if(arg->expr->_mark & TM_PDU_DEPENDENCY)
@@ -310,7 +316,9 @@ asn1c_prepare_dependencies(arg_t *arg, enum asn1c_flags flags) {
 			FATAL("-fgen-only-pdu-deps requires -pdu={all|auto|Type} option");
 			return -1;
 		}
+		asn1c_dependency_error = 0;
 		asn1c_mark_pdu_dependencies(arg);
+		if(asn1c_dependency_error < 0) return -1;
 	}
 	return 0;
 }
@@ -808,8 +816,19 @@ asn1c_mark_ioc_table_dependencies(arg_t *arg, asn1p_ioc_table_t *ioc_table) {
 static void
 asn1c_mark_expr_dependencies(arg_t *arg, asn1p_expr_t *expr) {
 	asn1p_expr_t *member;
+	int is_class_reference;
 
 	if(!expr) return;
+	if(asn1c_dependency_error < 0) return;
+
+	/* A defined object class reference has no runtime descriptor. */
+	is_class_reference =
+		asn1c_expression_is_defined_object_class_reference(arg, expr);
+	if(is_class_reference < 0) {
+		asn1c_dependency_error = -1;
+		return;
+	}
+	if(is_class_reference > 0) return;
 
 	/* Avoid infinite recursion */
 	if(expr->_mark & TM_PDU_DEPENDENCY) return;
@@ -1008,10 +1027,21 @@ static void
 asn1c_mark_pdu_dependencies(arg_t *arg) {
 	asn1p_module_t *mod;
 	asn1p_expr_t *expr;
+	int is_class_reference;
 
 	/* First, mark the PDUs themselves */
 	TQ_FOR(mod, &(arg->asn->modules), mod_next) {
 		TQ_FOR(expr, &(mod->members), next) {
+			/* Defined object class references have no runtime descriptor. */
+			is_class_reference =
+				asn1c_expression_is_defined_object_class_reference(
+					arg, expr);
+			if(is_class_reference < 0) {
+				asn1c_dependency_error = -1;
+				return;
+			}
+			if(is_class_reference > 0) continue;
+
 			/* Skip types that shouldn't be included in PDU collection */
 			if(!asn1_lang_map[expr->meta_type][expr->expr_type].type_cb ||
 				(expr->meta_type == AMT_VALUE)) {

@@ -64,3 +64,15 @@ RowsLtColumns has one object-set row and three columns with the constraining
 member in column 1; RowsGtColumns has four rows and three columns with a
 four-row selector. The test calls the generated type selectors directly and
 checks their descriptors and presence indexes for matching and absent keys.
+
+check-612 covers standard OBJECT IDENTIFIER and RELATIVE-OID value forms and
+defined object class references. It checks leading OBJECT IDENTIFIER
+DefinedValue prefixes, every X.660 root secondary NameForm at the first
+component plus root-name precedence and rejection after the first component,
+NameAndNumberForm with a number or integer value reference, bare NumberForm
+integer references, absolute-position RELATIVE-OID DefinedValue splices,
+relative-OID DefinedValue/NameAndNumberForm values, ATV_STRING/string-value
+parity for OBJECT IDENTIFIER and RELATIVE-OID, named-versus-numeric byte
+equivalence with matching and nonmatching selectors, imported value
+definitions, and single-hop and chained defined object class references with
+object sets governed through them.

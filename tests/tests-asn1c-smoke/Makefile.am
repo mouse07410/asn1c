@@ -29,6 +29,7 @@ TESTS += check-JER-enumerated-opentype.sh
 TESTS += check-encoding-instructions.sh
 TESTS += check-APER-inline-constrained-ioc.sh
 TESTS += check-IOC-long-oid.sh
+TESTS += check-IOC-named-arc-oid.sh
 TESTS += check-SET-open-type.sh
 TESTS += check-SET-ber-open.sh
 TESTS += check-explicit-enum-tags.sh

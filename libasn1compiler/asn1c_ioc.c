@@ -117,8 +117,29 @@ asn1c_get_ioc_table(arg_t *arg) {
     return asn1c_get_ioc_table_from_objset(arg, objset_ref, objset);
 }
 
-/* The existing numeric IOC syntax accepts at most 64 unsigned 64-bit arcs. */
-enum { IOC_OID_MAX_ARCS = 64, IOC_OID_MAX_ARC_BYTES = (64 + 6) / 7 };
+/* X.680 §32.3-§32.6 / §33.3 value parsing and X.690 §8.19.2/§8.19.4/§8.20
+ * encoding for OBJECT IDENTIFIER and RELATIVE-OID values. */
+enum {
+    IOC_OID_MAX_ARCS = ASN1C_OID_MAX_ARCS,
+    IOC_OID_MAX_ARC_BYTES = (64 + 6) / 7,
+    IOC_OID_MAX_REF_DEPTH = 64
+};
+
+typedef struct oid_arcs_s {
+    uint64_t arcs[IOC_OID_MAX_ARCS];
+    int count;
+} oid_arcs_t;
+
+typedef struct oid_resolve_stack_s {
+    asn1p_expr_t *exprs[IOC_OID_MAX_REF_DEPTH];
+    int depth;
+} oid_resolve_stack_t;
+
+enum oid_value_kind_e {
+    OID_KIND_ABSOLUTE,
+    OID_KIND_RELATIVE,
+    OID_KIND_INTEGER
+};
 
 /*
  * Encode arc into dst using length bytes as specified by X.690 §8.19.2.
@@ -152,145 +173,781 @@ oid_arc_len(uint64_t arc) {
     return length;
 }
 
-/*
- * Read a decimal arc starting at pos in buf[0..len). Store its value in
- * out and return the next offset, or -1 if there are no digits or it
- * overflows. No allocation or exceptions. Example: "12.3" at offset
- * zero returns two and stores 12. ASN.1C maintainers, 2026-12-16.
- */
 static int
-parse_oid_arc(const char *buf, int len, int pos, uint64_t *out) {
-    int start = pos;
-    uint64_t arc = 0;
+oid_ascii_alpha(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
 
-    /* Check each digit before multiplying to prevent distinct values
-     * from silently wrapping to the same object-set key. */
-    while(pos < len && buf[pos] >= '0' && buf[pos] <= '9') {
-        uint64_t digit = (uint64_t)(buf[pos++] - '0');
-        if(arc > (UINT64_MAX - digit) / 10) return -1;
-        arc = arc * 10 + digit;
-    }
-    if(pos == start) return -1;
-    *out = arc;
-    return pos;
+static int
+oid_ascii_digit(unsigned char c) {
+    return c >= '0' && c <= '9';
+}
+
+static int
+oid_ascii_ident_char(unsigned char c) {
+    return oid_ascii_alpha(c) || oid_ascii_digit(c) || c == '-';
 }
 
 /*
  * Return the first non-whitespace offset at or after pos in buf[0..len),
- * or len at the end. No allocation or exceptions. Example: "  1" at
- * offset zero returns two. ASN.1C maintainers, 2026-12-16.
+ * or len at the end. No allocation or exceptions.
+ * Example: "  1" at offset zero returns two.
  */
-static int
-skip_oid_space(const char *buf, int len, int pos) {
+static size_t
+oid_skip_space(const char *buf, size_t len, size_t pos) {
     while(pos < len && isspace((unsigned char)buf[pos])) pos++;
     return pos;
 }
 
-/*
- * Parse len bytes of numeric OID text into arcs, which has room for max_arcs
- * entries. Accept spaces or dots as separators and optional outer braces.
- * Return a positive arc count, or -1 for malformed or out-of-range text.
- * No allocation or exceptions. Example: "{ 1 2.840 }" yields three arcs.
- * ASN.1C maintainers, 2026-12-16, hardens the existing IOC text parser.
- */
 static int
-parse_unparsed_oid(const char *buf, int len, uint64_t arcs[], int max_arcs) {
-    int n = 0;
-    int i = skip_oid_space(buf, len, 0);
-    int braced = i < len && buf[i] == '{';
-    if(braced) i++;
+oid_integer_to_u64(asn1c_integer_t value, uint64_t *out) {
+    if(value < 0) return 0;
+#ifdef HAVE_128_BIT_INT
+    if(value > (asn1c_integer_t)UINT64_MAX) return 0;
+#endif
+    *out = (uint64_t)value;
+    return 1;
+}
 
-    for(;;) {
-        /* Skip whitespace before each arc, then enforce the array bound. */
-        i = skip_oid_space(buf, len, i);
-        if(n == max_arcs) return -1;
-        i = parse_oid_arc(buf, len, i, &arcs[n]);
-        if(i < 0) return -1;
-        n++;
+static asn1c_oid_status_e
+oid_arc_append(oid_arcs_t *arcs, uint64_t arc) {
+    if(!arcs) return ASN1C_OID_MALFORMED;
+    if(arcs->count >= IOC_OID_MAX_ARCS) return ASN1C_OID_ARC_LIMIT;
+    arcs->arcs[arcs->count++] = arc;
+    return ASN1C_OID_OK;
+}
 
-        /* A closing brace must match an opening brace and end the value. */
-        int end_of_digits = i;
-        i = skip_oid_space(buf, len, i);
-        if(i == len) return braced ? -1 : n;
-        if(braced && buf[i] == '}') {
-            return skip_oid_space(buf, len, i + 1) == len ? n : -1;
-        }
-
-        /* A dot requires another arc, even when surrounded by whitespace. */
-        if(buf[i] == '.') {
-            i++;
-        } else if(i == end_of_digits) {
-            return -1;
-        }
+static asn1c_oid_status_e
+oid_arcs_splice(oid_arcs_t *dst, const oid_arcs_t *src) {
+    if(!dst || !src) return ASN1C_OID_MALFORMED;
+    if(src->count > IOC_OID_MAX_ARCS - dst->count)
+        return ASN1C_OID_ARC_LIMIT;
+    if(src->count > 0) {
+        memcpy(dst->arcs + dst->count, src->arcs,
+               (size_t)src->count * sizeof(src->arcs[0]));
+        dst->count += src->count;
     }
+    return ASN1C_OID_OK;
 }
 
 /*
- * Emit the byte array and length for a numeric IOC OID value in arg's output.
- * value supplies the unparsed text, and type selects absolute or relative OID.
- * Return 0 on success or -1 with a fatal diagnostic on invalid text or
- * allocation/output failure. No exceptions. Example: absolute { 1 2 } emits
- * one byte, 42. ASN.1C maintainers, 2026-12-16, based on Javier's PR #638.
+ * Parse one unsigned decimal arc at *pos. Return MALFORMED when no digits
+ * start at *pos and OVERFLOW when the value exceeds uint64_t.
+ */
+static asn1c_oid_status_e
+oid_parse_number(const char *buf, size_t len, size_t *pos, uint64_t *out) {
+    size_t i = *pos;
+    uint64_t arc = 0;
+
+    if(i >= len || !oid_ascii_digit((unsigned char)buf[i]))
+        return ASN1C_OID_MALFORMED;
+    while(i < len && oid_ascii_digit((unsigned char)buf[i])) {
+        uint64_t digit = (uint64_t)(buf[i++] - '0');
+        if(arc > (UINT64_MAX - digit) / 10)
+            return ASN1C_OID_OVERFLOW;
+        arc = arc * 10 + digit;
+    }
+    *pos = i;
+    *out = arc;
+    return ASN1C_OID_OK;
+}
+
+/*
+ * Parse an ASN.1 identifier at *pos. Hyphens are permitted internally;
+ * a leading double hyphen or trailing hyphen is malformed. Example:
+ * "example-root-name" consumes the whole identifier.
+ */
+static asn1c_oid_status_e
+oid_parse_identifier(const char *buf, size_t len, size_t *pos,
+                     size_t *start_out, size_t *end_out) {
+    size_t start = *pos;
+    size_t i = start;
+    int prev_hyphen = 0;
+
+    if(i >= len || !oid_ascii_alpha((unsigned char)buf[i]))
+        return ASN1C_OID_MALFORMED;
+    while(i < len
+          && oid_ascii_ident_char((unsigned char)buf[i])) {
+        if(buf[i] == '-') {
+            if(prev_hyphen) return ASN1C_OID_MALFORMED;
+            prev_hyphen = 1;
+        } else {
+            prev_hyphen = 0;
+        }
+        i++;
+    }
+    if(prev_hyphen) return ASN1C_OID_MALFORMED;
+    *pos = i;
+    *start_out = start;
+    *end_out = i;
+    return ASN1C_OID_OK;
+}
+
+static int
+oid_ident_equal(const char *buf, size_t start, size_t end,
+                const char *literal) {
+    size_t n = strlen(literal);
+    return end - start == n && memcmp(buf + start, literal, n) == 0;
+}
+
+/*
+ * Map the X.660 A.2.2/A.2.3 root secondary identifiers. Other X.660
+ * NameForms are intentionally rejected by the caller.
  */
 static int
-emit_ioc_oid(arg_t *arg, const asn1p_value_t *value, asn1p_expr_type_e type) {
-    uint64_t arcs[IOC_OID_MAX_ARCS];
-    int relative = type == ASN_BASIC_RELATIVE_OID;
-    const char *buf = (const char *)value->value.string.buf;
-    int len = value->value.string.size;
-    int count = buf && len > 0 ? parse_unparsed_oid(buf, len, arcs, IOC_OID_MAX_ARCS) : -1;
-    if(count < (relative ? 1 : 2)) {
-        FATAL("Invalid numeric %s in object set (expected at most %d unsigned 64-bit arcs)",
-              relative ? "RELATIVE-OID" : "OBJECT IDENTIFIER", IOC_OID_MAX_ARCS);
-        return -1;
+oid_root_secondary_arc(const char *buf, size_t start, size_t end,
+                       uint64_t *arc) {
+    if(oid_ident_equal(buf, start, end, "itu-t")
+       || oid_ident_equal(buf, start, end, "ccitt")) {
+        *arc = 0;
+        return 1;
+    }
+    if(oid_ident_equal(buf, start, end, "iso")) {
+        *arc = 1;
+        return 1;
+    }
+    if(oid_ident_equal(buf, start, end, "joint-iso-itu-t")
+       || oid_ident_equal(buf, start, end, "joint-iso-ccitt")) {
+        *arc = 2;
+        return 1;
+    }
+    return 0;
+}
+
+static asn1c_oid_status_e
+oid_validate_arcs(const oid_arcs_t *arcs, int relative) {
+    uint64_t root;
+
+    if(!arcs || arcs->count == 0) return ASN1C_OID_EMPTY;
+    if(relative) return ASN1C_OID_OK;
+    if(arcs->count < 2) return ASN1C_OID_MALFORMED;
+
+    /* X.690 §8.19.4: X in {0,1,2}; if X < 2 then Y < 40. */
+    if(arcs->arcs[0] > 2
+       || (arcs->arcs[0] < 2 && arcs->arcs[1] >= 40))
+        return ASN1C_OID_INVALID_FIRST_ARCS;
+    root = 40 * arcs->arcs[0];
+    if(arcs->arcs[1] > UINT64_MAX - root)
+        return ASN1C_OID_FIRST_SUBID_OVERFLOW;
+    return ASN1C_OID_OK;
+}
+
+static asn1c_oid_status_e
+oid_parse_text(asn1p_t *asn, oid_resolve_stack_t *stack,
+               asn1p_expr_t *context, const char *buf, size_t len,
+               int relative, oid_arcs_t *out);
+static asn1c_oid_status_e
+oid_resolve_assignment(asn1p_t *asn, oid_resolve_stack_t *stack,
+                       asn1p_expr_t *def, enum oid_value_kind_e kind,
+                       oid_arcs_t *arcs_out, uint64_t *int_out);
+
+static asn1c_oid_status_e
+oid_stack_push(oid_resolve_stack_t *stack, asn1p_expr_t *expr) {
+    int i;
+
+    if(!stack || !expr) return ASN1C_OID_MALFORMED;
+    for(i = 0; i < stack->depth; i++) {
+        if(stack->exprs[i] == expr) return ASN1C_OID_CYCLE;
+    }
+    if(stack->depth >= IOC_OID_MAX_REF_DEPTH)
+        return ASN1C_OID_TOO_DEEP;
+    stack->exprs[stack->depth++] = expr;
+    return ASN1C_OID_OK;
+}
+
+static void
+oid_stack_pop(oid_resolve_stack_t *stack) {
+    if(stack && stack->depth > 0) stack->depth--;
+}
+
+/*
+ * Resolve the terminal declared type of a value expression in its own
+ * module namespace. Never consult a caller's namespace.
+ */
+static asn1c_oid_status_e
+oid_terminal_type(asn1p_t *asn, asn1p_expr_t *expr,
+                  asn1p_expr_type_e *type_out) {
+    asn1p_expr_t *terminal;
+
+    if(!expr || !expr->module) return ASN1C_OID_MALFORMED;
+    terminal = WITH_MODULE_NAMESPACE(
+        expr->module, expr_ns,
+        asn1f_find_terminal_type_ex(asn, expr_ns, expr));
+    if(!terminal) return ASN1C_OID_TYPE_ERROR;
+    *type_out = terminal->expr_type;
+    return ASN1C_OID_OK;
+}
+
+static asn1c_oid_status_e
+oid_lookup_ref(asn1p_t *asn, asn1p_expr_t *context, asn1p_ref_t *ref,
+               asn1p_expr_t **out) {
+    int saved_errno = errno;
+    int lookup_errno;
+
+    *out = NULL;
+    if(!asn || !context || !context->module || !ref)
+        return ASN1C_OID_MALFORMED;
+    errno = 0;
+    *out = WITH_MODULE_NAMESPACE(
+        context->module, expr_ns,
+        asn1f_lookup_symbol_ex(asn, expr_ns, context, ref));
+    lookup_errno = errno;
+    if(!*out) {
+        if(lookup_errno == ESRCH) {
+            errno = saved_errno;
+            return ASN1C_OID_UNRESOLVED;
+        }
+        errno = lookup_errno;
+        return ASN1C_OID_LOOKUP_ERROR;
+    }
+    errno = saved_errno;
+    return ASN1C_OID_OK;
+}
+
+static asn1c_oid_status_e
+oid_lookup_name(asn1p_t *asn, asn1p_expr_t *context,
+                const char *buf, size_t start, size_t end,
+                asn1p_expr_t **out) {
+    char *name;
+    asn1p_ref_t *ref;
+    asn1c_oid_status_e status;
+
+    *out = NULL;
+    if(!context || end <= start) return ASN1C_OID_MALFORMED;
+    name = malloc(end - start + 1);
+    if(!name) return ASN1C_OID_OOM;
+    memcpy(name, buf + start, end - start);
+    name[end - start] = '\0';
+    ref = asn1p_ref_new(context->_lineno, context->module);
+    if(asn1p_ref_add_component(ref, name, RLT_UNKNOWN) != 0) {
+        free(name);
+        asn1p_ref_free(ref);
+        return ASN1C_OID_OOM;
+    }
+    status = oid_lookup_ref(asn, context, ref, out);
+    free(name);
+    asn1p_ref_free(ref);
+    return status;
+}
+
+static asn1c_oid_status_e
+oid_resolve_assignment(asn1p_t *asn, oid_resolve_stack_t *stack,
+                       asn1p_expr_t *def, enum oid_value_kind_e kind,
+                       oid_arcs_t *arcs_out, uint64_t *int_out) {
+    asn1p_expr_type_e term;
+    asn1c_oid_status_e status;
+    oid_arcs_t parsed;
+
+    if(!def || def->meta_type != AMT_VALUE) return ASN1C_OID_TYPE_ERROR;
+    if(!def->value) return ASN1C_OID_EMPTY;
+    status = oid_stack_push(stack, def);
+    if(status != ASN1C_OID_OK) return status;
+
+    status = oid_terminal_type(asn, def, &term);
+    if(status != ASN1C_OID_OK) goto done;
+
+    if(kind == OID_KIND_INTEGER) {
+        if(term != ASN_BASIC_INTEGER) {
+            status = ASN1C_OID_TYPE_ERROR;
+            goto done;
+        }
+        switch(def->value->type) {
+        case ATV_INTEGER:
+            if(!oid_integer_to_u64(def->value->value.v_integer, int_out))
+                status = ASN1C_OID_OVERFLOW;
+            break;
+        case ATV_REFERENCED: {
+            asn1p_expr_t *target = NULL;
+            uint64_t value = 0;
+            if(!def->value->value.reference) {
+                status = ASN1C_OID_MALFORMED;
+                break;
+            }
+            status = oid_lookup_ref(asn, def,
+                                    def->value->value.reference, &target);
+            if(status != ASN1C_OID_OK) break;
+            status = oid_resolve_assignment(asn, stack, target,
+                                            OID_KIND_INTEGER, NULL, &value);
+            if(status == ASN1C_OID_OK && int_out) *int_out = value;
+            break;
+        }
+        case ATV_NOVALUE:
+            status = ASN1C_OID_EMPTY;
+            break;
+        default:
+            status = ASN1C_OID_TYPE_ERROR;
+            break;
+        }
+        goto done;
     }
 
-    /* Collapse the first two absolute arcs into the first subidentifier
-     * (X.690 §8.19.4) and reject values outside this encoder's range. */
-    int start = 0;
-    if(!relative) {
-        if(arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40)) {
-            FATAL("Invalid first two arcs of OBJECT IDENTIFIER in object set");
-            return -1;
+    if(term != ((kind == OID_KIND_ABSOLUTE)
+                ? ASN_BASIC_OBJECT_IDENTIFIER : ASN_BASIC_RELATIVE_OID)) {
+        status = ASN1C_OID_TYPE_ERROR;
+        goto done;
+    }
+
+    switch(def->value->type) {
+    case ATV_UNPARSED:
+    case ATV_STRING: {
+        const char *buf = (const char *)def->value->value.string.buf;
+        int len = def->value->value.string.size;
+        if(!buf || len <= 0) {
+            status = ASN1C_OID_EMPTY;
+            break;
+        }
+        memset(&parsed, 0, sizeof(parsed));
+        status = oid_parse_text(asn, stack, def, buf, (size_t)len,
+                                kind == OID_KIND_RELATIVE, &parsed);
+        if(status == ASN1C_OID_OK)
+            status = oid_arcs_splice(arcs_out, &parsed);
+        break;
+    }
+    case ATV_REFERENCED: {
+        asn1p_expr_t *target = NULL;
+        if(!def->value->value.reference) {
+            status = ASN1C_OID_MALFORMED;
+            break;
+        }
+        status = oid_lookup_ref(asn, def,
+                                def->value->value.reference, &target);
+        if(status != ASN1C_OID_OK) break;
+        memset(&parsed, 0, sizeof(parsed));
+        status = oid_resolve_assignment(asn, stack, target, kind,
+                                        &parsed, NULL);
+        if(status == ASN1C_OID_OK)
+            status = oid_arcs_splice(arcs_out, &parsed);
+        break;
+    }
+    case ATV_NOVALUE:
+        status = ASN1C_OID_EMPTY;
+        break;
+    default:
+        status = ASN1C_OID_TYPE_ERROR;
+        break;
+    }
+
+done:
+    oid_stack_pop(stack);
+    return status;
+}
+
+static asn1c_oid_status_e
+oid_resolve_named(asn1p_t *asn, oid_resolve_stack_t *stack,
+                  asn1p_expr_t *context, const char *buf,
+                  size_t start, size_t end, enum oid_value_kind_e kind,
+                  oid_arcs_t *arcs_out, uint64_t *int_out) {
+    asn1p_expr_t *target = NULL;
+    asn1c_oid_status_e status;
+
+    status = oid_lookup_name(asn, context, buf, start, end, &target);
+    if(status != ASN1C_OID_OK) return status;
+    return oid_resolve_assignment(asn, stack, target, kind,
+                                  arcs_out, int_out);
+}
+
+/*
+ * Parse NameAndNumberForm after its opening parenthesis: NumberForm
+ * (number or non-negative integer value reference) then ')'. The number,
+ * not the identifier, determines the arc (X.680 §32.9).
+ */
+static asn1c_oid_status_e
+oid_parse_name_and_number(asn1p_t *asn, oid_resolve_stack_t *stack,
+                          asn1p_expr_t *context, const char *buf, size_t len,
+                          size_t *pos, uint64_t *arc_out) {
+    size_t i = oid_skip_space(buf, len, *pos);
+    asn1c_oid_status_e status;
+
+    if(i >= len) return ASN1C_OID_MALFORMED;
+    if(oid_ascii_digit((unsigned char)buf[i])) {
+        status = oid_parse_number(buf, len, &i, arc_out);
+        if(status != ASN1C_OID_OK) return status;
+    } else if(oid_ascii_alpha((unsigned char)buf[i])) {
+        size_t start, end;
+        status = oid_parse_identifier(buf, len, &i, &start, &end);
+        if(status != ASN1C_OID_OK) return status;
+        status = oid_resolve_named(asn, stack, context, buf,
+                                   start, end, OID_KIND_INTEGER,
+                                   NULL, arc_out);
+        if(status != ASN1C_OID_OK) return status;
+    } else {
+        return ASN1C_OID_MALFORMED;
+    }
+    i = oid_skip_space(buf, len, i);
+    if(i >= len || buf[i] != ')') return ASN1C_OID_MALFORMED;
+    *pos = i + 1;
+    return ASN1C_OID_OK;
+}
+
+/*
+ * Dispatch a bare identifier in a component position. In absolute OID
+ * position the X.660 root secondary names win (X.680 §32.8); otherwise
+ * the value assignment is resolved once and dispatched by declared type
+ * (X.680 §32.4/§32.6). Unresolved names in this position are NameForm
+ * identifiers outside the mapped root set.
+ */
+static asn1c_oid_status_e
+oid_parse_bare_identifier(asn1p_t *asn, oid_resolve_stack_t *stack,
+                          asn1p_expr_t *context, const char *buf,
+                          size_t start, size_t end, int relative,
+                          int allow_prefix, oid_arcs_t *out,
+                          int *was_prefix) {
+    asn1p_expr_t *target = NULL;
+    asn1p_expr_type_e term;
+    asn1c_oid_status_e status;
+    uint64_t arc = 0;
+    oid_arcs_t temp;
+
+    *was_prefix = 0;
+    /* X.660 A.2.2/A.2.3 root names identify only the root/first arc. */
+    if(!relative && allow_prefix
+       && oid_root_secondary_arc(buf, start, end, &arc)) {
+        return oid_arc_append(out, arc);
+    }
+
+    status = oid_lookup_name(asn, context, buf, start, end, &target);
+    if(status == ASN1C_OID_UNRESOLVED)
+        return ASN1C_OID_UNSUPPORTED_NAME_FORM;
+    if(status != ASN1C_OID_OK) return status;
+    if(!target || target->meta_type != AMT_VALUE)
+        return ASN1C_OID_TYPE_ERROR;
+
+    status = oid_terminal_type(asn, target, &term);
+    if(status != ASN1C_OID_OK) return status;
+
+    if(term == ASN_BASIC_INTEGER) {
+        status = oid_resolve_assignment(asn, stack, target,
+                                        OID_KIND_INTEGER, NULL, &arc);
+        if(status != ASN1C_OID_OK) return status;
+        return oid_arc_append(out, arc);
+    }
+    if(term == ASN_BASIC_RELATIVE_OID) {
+        if(!relative && allow_prefix) return ASN1C_OID_TYPE_ERROR;
+        memset(&temp, 0, sizeof(temp));
+        status = oid_resolve_assignment(asn, stack, target,
+                                        OID_KIND_RELATIVE, &temp, NULL);
+        if(status != ASN1C_OID_OK) return status;
+        return oid_arcs_splice(out, &temp);
+    }
+    if(!relative && term == ASN_BASIC_OBJECT_IDENTIFIER) {
+        if(!allow_prefix) return ASN1C_OID_TYPE_ERROR;
+        memset(&temp, 0, sizeof(temp));
+        status = oid_resolve_assignment(asn, stack, target,
+                                        OID_KIND_ABSOLUTE, &temp, NULL);
+        if(status != ASN1C_OID_OK) return status;
+        *was_prefix = 1;
+        return oid_arcs_splice(out, &temp);
+    }
+    return ASN1C_OID_TYPE_ERROR;
+}
+
+/*
+ * Parse one OBJECT IDENTIFIER or RELATIVE-OID value text. Outer braces are
+ * optional for compatibility; whitespace and single dots separate
+ * components. Comments and quoted forms are outside the value grammar.
+ */
+static asn1c_oid_status_e
+oid_parse_text(asn1p_t *asn, oid_resolve_stack_t *stack,
+               asn1p_expr_t *context, const char *buf, size_t len,
+               int relative, oid_arcs_t *out) {
+    size_t pos;
+    int braced = 0;
+    int prefix_seen = 0;
+    int component_count = 0;
+    asn1c_oid_status_e status;
+
+    memset(out, 0, sizeof(*out));
+    if(!buf || len == 0) return ASN1C_OID_EMPTY;
+    pos = oid_skip_space(buf, len, 0);
+    if(pos < len && buf[pos] == '{') {
+        braced = 1;
+        pos++;
+        pos = oid_skip_space(buf, len, pos);
+        if(pos < len && buf[pos] == '}') {
+            pos++;
+            pos = oid_skip_space(buf, len, pos);
+            return pos == len ? ASN1C_OID_EMPTY : ASN1C_OID_MALFORMED;
+        }
+    }
+
+    for(;;) {
+        size_t after_token;
+
+        pos = oid_skip_space(buf, len, pos);
+        if(pos >= len) {
+            if(braced) return ASN1C_OID_MALFORMED;
+            break;
+        }
+        if(buf[pos] == '}') {
+            if(!braced) return ASN1C_OID_MALFORMED;
+            pos++;
+            pos = oid_skip_space(buf, len, pos);
+            if(pos != len) return ASN1C_OID_MALFORMED;
+            break;
         }
 
-        uint64_t root = 40 * arcs[0];
-        if(arcs[1] > UINT64_MAX - root) {
-            FATAL("First OBJECT IDENTIFIER subidentifier in object set exceeds 64 bits");
-            return -1;
+        if(oid_ascii_digit((unsigned char)buf[pos])) {
+            uint64_t arc = 0;
+            status = oid_parse_number(buf, len, &pos, &arc);
+            if(status != ASN1C_OID_OK) return status;
+            status = oid_arc_append(out, arc);
+            if(status != ASN1C_OID_OK) return status;
+            component_count++;
+        } else if(oid_ascii_alpha((unsigned char)buf[pos])) {
+            size_t start, end;
+            size_t look;
+            status = oid_parse_identifier(buf, len, &pos, &start, &end);
+            if(status != ASN1C_OID_OK) return status;
+            look = oid_skip_space(buf, len, pos);
+            if(look < len && buf[look] == '(') {
+                uint64_t arc = 0;
+                size_t inner = look + 1;
+                status = oid_parse_name_and_number(
+                    asn, stack, context, buf, len, &inner, &arc);
+                if(status != ASN1C_OID_OK) return status;
+                pos = inner;
+                status = oid_arc_append(out, arc);
+                if(status != ASN1C_OID_OK) return status;
+                component_count++;
+            } else {
+                int was_prefix = 0;
+                int allow_prefix = !relative && !prefix_seen
+                                   && component_count == 0;
+                status = oid_parse_bare_identifier(
+                    asn, stack, context, buf, start, end, relative,
+                    allow_prefix, out, &was_prefix);
+                if(status != ASN1C_OID_OK) return status;
+                if(was_prefix)
+                    prefix_seen = 1;
+                else
+                    component_count++;
+            }
+        } else {
+            return ASN1C_OID_MALFORMED;
         }
-        arcs[1] += root;
+
+        after_token = pos;
+        pos = oid_skip_space(buf, len, pos);
+        if(pos >= len) {
+            if(braced) return ASN1C_OID_MALFORMED;
+            break;
+        }
+        if(buf[pos] == '}') {
+            if(!braced) return ASN1C_OID_MALFORMED;
+            pos++;
+            pos = oid_skip_space(buf, len, pos);
+            if(pos != len) return ASN1C_OID_MALFORMED;
+            break;
+        }
+        if(buf[pos] == '.') {
+            pos++;
+            pos = oid_skip_space(buf, len, pos);
+            if(pos >= len || buf[pos] == '}' || buf[pos] == '.')
+                return ASN1C_OID_MALFORMED;
+            continue;
+        }
+        if(pos == after_token) return ASN1C_OID_MALFORMED;
+    }
+
+    if(prefix_seen && component_count == 0)
+        return ASN1C_OID_MALFORMED;
+    if(component_count == 0 && out->count == 0)
+        return ASN1C_OID_EMPTY;
+    return oid_validate_arcs(out, relative);
+}
+
+enum asn1c_oid_status_e
+asn1c_oid_encode_value(asn1p_t *asn, asn1p_expr_t *context,
+                       const asn1p_value_t *value, int relative,
+                       unsigned char **bytes_out, size_t *len_out) {
+    oid_resolve_stack_t stack;
+    oid_arcs_t arcs;
+    asn1c_oid_status_e status;
+    size_t lengths[IOC_OID_MAX_ARCS];
+    size_t total = 0;
+    size_t off = 0;
+    unsigned char *bytes;
+    int start = 0;
+    int i;
+
+    if(bytes_out) *bytes_out = NULL;
+    if(len_out) *len_out = 0;
+    if(!asn || !context || !context->module || !value
+       || !bytes_out || !len_out)
+        return ASN1C_OID_MALFORMED;
+
+    memset(&stack, 0, sizeof(stack));
+    memset(&arcs, 0, sizeof(arcs));
+    if(value->type == ATV_NOVALUE) return ASN1C_OID_EMPTY;
+    if(value->type == ATV_UNPARSED || value->type == ATV_STRING) {
+        const char *buf = (const char *)value->value.string.buf;
+        int len = value->value.string.size;
+        if(!buf || len <= 0) return ASN1C_OID_EMPTY;
+        status = oid_parse_text(asn, &stack, context, buf, (size_t)len,
+                                relative, &arcs);
+    } else if(value->type == ATV_REFERENCED) {
+        asn1p_expr_t *target = NULL;
+        if(!value->value.reference) return ASN1C_OID_MALFORMED;
+        status = oid_lookup_ref(asn, context,
+                                value->value.reference, &target);
+        if(status == ASN1C_OID_OK) {
+            status = oid_resolve_assignment(
+                asn, &stack, target,
+                relative ? OID_KIND_RELATIVE : OID_KIND_ABSOLUTE,
+                &arcs, NULL);
+        }
+    } else {
+        return ASN1C_OID_TYPE_ERROR;
+    }
+    if(status != ASN1C_OID_OK) return status;
+    status = oid_validate_arcs(&arcs, relative);
+    if(status != ASN1C_OID_OK) return status;
+
+    if(!relative) {
+        uint64_t root = 40 * arcs.arcs[0];
+        arcs.arcs[1] += root;
         start = 1;
     }
 
-    /* The parser caps the count at 64 and each length at ten bytes.
-     * Cache the lengths so sizing and writing use the same bounds. */
-    size_t total = 0;
-    size_t lengths[IOC_OID_MAX_ARCS];
-    for(int i = start; i < count; i++) {
-        lengths[i] = oid_arc_len(arcs[i]);
+    for(i = start; i < arcs.count; i++) {
+        lengths[i] = oid_arc_len(arcs.arcs[i]);
         total += lengths[i];
     }
-    unsigned char *bytes = malloc(total);
-    if(!bytes) {
-        FATAL("Out of memory while encoding OID");
-        return -1;
-    }
-
-    size_t off = 0;
-    for(int i = start; i < count; i++) {
-        oid_arc_encode(arcs[i], bytes + off, lengths[i]);
+    bytes = malloc(total ? total : 1);
+    if(!bytes) return ASN1C_OID_OOM;
+    for(i = start; i < arcs.count; i++) {
+        oid_arc_encode(arcs.arcs[i], bytes + off, lengths[i]);
         off += lengths[i];
     }
+    *bytes_out = bytes;
+    *len_out = total;
+    return ASN1C_OID_OK;
+}
 
-    /* Release the temporary encoding even when the output stream fails. */
-    int ret = OUT("(uint8_t[]){");
-    for(size_t i = 0; ret == 0 && i < total; i++) {
+static int
+oid_value_text_has_alpha(const asn1p_value_t *value) {
+    const char *buf;
+    int len;
+    int i;
+
+    if(!value) return 0;
+    if(value->type != ATV_UNPARSED && value->type != ATV_STRING) return 0;
+    buf = (const char *)value->value.string.buf;
+    len = value->value.string.size;
+    if(!buf || len <= 0) return 0;
+    for(i = 0; i < len; i++) {
+        if(isalpha((unsigned char)buf[i])) return 1;
+    }
+    return 0;
+}
+
+/*
+ * Report a failed shared OID resolution using the historical numeric
+ * diagnostics where they apply, and specific diagnostics for named forms.
+ */
+static int
+emit_ioc_oid_failure(arg_t *arg, enum asn1c_oid_status_e status,
+                     const char *kind,
+                     const asn1p_value_t *value) {
+    int named = oid_value_text_has_alpha(value);
+
+    switch(status) {
+    case ASN1C_OID_OK:
+        return 0;
+    case ASN1C_OID_OOM:
+        FATAL("Out of memory while encoding OID");
+        break;
+    case ASN1C_OID_INVALID_FIRST_ARCS:
+        FATAL("Invalid first two arcs of OBJECT IDENTIFIER in object set");
+        break;
+    case ASN1C_OID_FIRST_SUBID_OVERFLOW:
+        FATAL("First OBJECT IDENTIFIER subidentifier in object set exceeds 64 bits");
+        break;
+    case ASN1C_OID_ARC_LIMIT:
+        if(named) {
+            FATAL("Too many arcs in %s in object set (expected at most %d unsigned 64-bit arcs)",
+                  kind, IOC_OID_MAX_ARCS);
+        } else {
+            FATAL("Invalid numeric %s in object set (expected at most %d unsigned 64-bit arcs)",
+                  kind, IOC_OID_MAX_ARCS);
+        }
+        break;
+    case ASN1C_OID_OVERFLOW:
+        if(named) {
+            FATAL("%s arc in object set exceeds 64 bits", kind);
+        } else {
+            FATAL("Invalid numeric %s in object set (expected at most %d unsigned 64-bit arcs)",
+                  kind, IOC_OID_MAX_ARCS);
+        }
+        break;
+    case ASN1C_OID_EMPTY:
+    case ASN1C_OID_MALFORMED:
+        if(named) {
+            FATAL("Malformed %s value in object set", kind);
+        } else {
+            FATAL("Invalid numeric %s in object set (expected at most %d unsigned 64-bit arcs)",
+                  kind, IOC_OID_MAX_ARCS);
+        }
+        break;
+    case ASN1C_OID_UNRESOLVED:
+        FATAL("Unresolved value reference in %s in object set", kind);
+        break;
+    case ASN1C_OID_CYCLE:
+        FATAL("Cyclic value reference in %s in object set", kind);
+        break;
+    case ASN1C_OID_TOO_DEEP:
+        FATAL("Value reference chain too deep in %s in object set", kind);
+        break;
+    case ASN1C_OID_TYPE_ERROR:
+        FATAL("Incompatible value reference type in %s in object set", kind);
+        break;
+    case ASN1C_OID_UNSUPPORTED_NAME_FORM:
+        FATAL("Unsupported NameForm in %s in object set; use the number form",
+              kind);
+        break;
+    case ASN1C_OID_LOOKUP_ERROR:
+        FATAL("Cannot resolve %s value reference: %s", kind, strerror(errno));
+        break;
+    default:
+        FATAL("Invalid %s value in object set", kind);
+        break;
+    }
+    return -1;
+}
+
+/*
+ * Resolve and emit the byte array and length for an IOC OID value in arg's
+ * output using the shared resolver/encoder. Return 0 on success or -1 with a
+ * fatal diagnostic on invalid text or allocation/output failure.
+ */
+static int
+emit_ioc_oid(arg_t *arg, asn1p_expr_t *context, const asn1p_value_t *value,
+             asn1p_expr_type_e type) {
+    int relative = type == ASN_BASIC_RELATIVE_OID;
+    const char *kind = relative ? "RELATIVE-OID" : "OBJECT IDENTIFIER";
+    unsigned char *bytes = NULL;
+    size_t total = 0;
+    enum asn1c_oid_status_e status;
+    int ret;
+    size_t i;
+
+    status = asn1c_oid_encode_value(arg->asn, context, value, relative,
+                                    &bytes, &total);
+    if(status != ASN1C_OID_OK) {
+        free(bytes);
+        return emit_ioc_oid_failure(arg, status, kind, value);
+    }
+
+    ret = OUT("(uint8_t[]){");
+    for(i = 0; ret == 0 && i < total; i++) {
         ret = OUT("%s%u", i ? ", " : " ", (unsigned)bytes[i]);
     }
     if(ret == 0) ret = OUT("}, %zu", total);
     free(bytes);
-    if(ret != 0) FATAL("Out of memory while emitting OID");
+    if(ret != 0) {
+        FATAL("Out of memory while emitting OID");
+        return -1;
+    }
     return ret;
 }
 
@@ -298,7 +955,7 @@ emit_ioc_oid(arg_t *arg, const asn1p_value_t *value, asn1p_expr_type_e type) {
  * Emit the initializer for cell's value in objset to arg's output.
  * Return 0 on success (including absent or non-value cells) or -1 on error.
  * No exceptions. Example: a primitive INTEGER emits its decimal constant.
- * ASN.1C maintainers, 2026-12-16, routes numeric OIDs to emit_ioc_oid().
+ * ASN.1C maintainers, 2026-12-16, routes OID cells to emit_ioc_oid().
  */
 static int
 emit_ioc_value(arg_t *arg, struct asn1p_ioc_cell_s *cell, asn1p_expr_t *objset) {
@@ -307,8 +964,11 @@ emit_ioc_value(arg_t *arg, struct asn1p_ioc_cell_s *cell, asn1p_expr_t *objset) 
         const char *prim_type = NULL;
         int primitive_representation = 0;
 
-        asn1p_expr_t *cv_type =
-            asn1f_find_terminal_type_ex(arg->asn, arg->ns, cell->value);
+        asn1p_expr_t *cv_type = cell->value->module
+            ? WITH_MODULE_NAMESPACE(
+                  cell->value->module, expr_ns,
+                  asn1f_find_terminal_type_ex(arg->asn, expr_ns, cell->value))
+            : asn1f_find_terminal_type_ex(arg->asn, arg->ns, cell->value);
 
         switch(cv_type->expr_type) {
         case ASN_BASIC_INTEGER:
@@ -423,10 +1083,24 @@ emit_ioc_value(arg_t *arg, struct asn1p_ioc_cell_s *cell, asn1p_expr_t *objset) 
         case ATV_UNPARSED:
             if(cv_type->expr_type == ASN_BASIC_OBJECT_IDENTIFIER
                || cv_type->expr_type == ASN_BASIC_RELATIVE_OID) {
-                if(emit_ioc_oid(arg, expr_value->value, cv_type->expr_type) != 0) return -1;
+                if(emit_ioc_oid(arg, expr_value, expr_value->value,
+                                cv_type->expr_type) != 0)
+                    return -1;
                 break;
             }
             FATAL("Inappropriate or unparsable value %s for type %s",
+                  asn1f_printable_value(expr_value->value), MKID(cell->value));
+            return -1;
+
+        case ATV_STRING:
+            if(cv_type->expr_type == ASN_BASIC_OBJECT_IDENTIFIER
+               || cv_type->expr_type == ASN_BASIC_RELATIVE_OID) {
+                if(emit_ioc_oid(arg, expr_value, expr_value->value,
+                                cv_type->expr_type) != 0)
+                    return -1;
+                break;
+            }
+            FATAL("Inappropriate value %s for type %s",
                   asn1f_printable_value(expr_value->value), MKID(cell->value));
             return -1;
 
@@ -465,8 +1139,11 @@ emit_ioc_cell(arg_t *arg, struct asn1p_ioc_cell_s *cell, asn1p_expr_t *objset) {
     } else if(cell->value->meta_type == AMT_VALUE) {
         /* For value cells (e.g., &id): take the VALUE's terminal type and
          * use the built-in descriptor (no _t / no RSAFE here). */
-        asn1p_expr_t *vt =
-            asn1f_find_terminal_type_ex(arg->asn, arg->ns, cell->value);
+        asn1p_expr_t *vt = cell->value->module
+            ? WITH_MODULE_NAMESPACE(
+                  cell->value->module, expr_ns,
+                  asn1f_find_terminal_type_ex(arg->asn, expr_ns, cell->value))
+            : asn1f_find_terminal_type_ex(arg->asn, arg->ns, cell->value);
         if(!vt) return -1;
         GEN_INCLUDE(asn1c_type_name(arg, vt, TNF_INCLUDE));
         OUT("aioc__value, &asn_DEF_%s, ", asn1c_type_name(arg, vt, TNF_SAFE));

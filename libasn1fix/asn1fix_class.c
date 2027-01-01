@@ -29,13 +29,54 @@ asn1f_class_access(arg_t *arg, asn1p_expr_t *rhs_pspecs, const asn1p_ref_t *ref)
         errno = ESRCH;
 		return NULL;
 	}
-	if(ioclass->expr_type == A1TC_REFERENCE) {
-        ioclass = WITH_MODULE(
-            ioclass->module,
-            asn1f_lookup_symbol(arg, ioclass->rhs_pspecs, ioclass->reference));
-        if(ioclass == NULL) {
-			errno = ESRCH;
-			return NULL;
+	/*
+	 * Follow chained defined object class references (X.681 §9.1-§9.2),
+	 * for example A ::= B, B ::= SomeClass, with cycle detection.
+	 */
+	{
+		asn1p_expr_t *seen[64];
+		int depth = 0;
+		while(ioclass && ioclass->expr_type == A1TC_REFERENCE) {
+			if(ioclass->reference == NULL) {
+				errno = ESRCH;
+				return NULL;
+			}
+			if(depth >= 64) {
+				int already_broken =
+					(ioclass->_mark & TM_BROKEN) != 0;
+				for(int i = 0; i < depth; i++)
+					seen[i]->_mark |= TM_BROKEN;
+				ioclass->_mark |= TM_BROKEN;
+				if(!already_broken)
+					FATAL("Defined object class reference chain too deep at line %d",
+					      ioclass->_lineno);
+				errno = ELOOP;
+				return NULL;
+			}
+			for(int i = 0; i < depth; i++) {
+				if(seen[i] == ioclass) {
+					int already_broken =
+						(ioclass->_mark & TM_BROKEN) != 0;
+					for(int j = i; j < depth; j++)
+						seen[j]->_mark |= TM_BROKEN;
+					ioclass->_mark |= TM_BROKEN;
+					if(!already_broken)
+						FATAL("Circular defined object class reference %s at line %d",
+						      ioclass->Identifier ? ioclass->Identifier : "<unnamed>",
+						      ioclass->_lineno);
+					errno = ELOOP;
+					return NULL;
+				}
+			}
+			seen[depth++] = ioclass;
+			ioclass = WITH_MODULE(
+				ioclass->module,
+				asn1f_lookup_symbol(arg, ioclass->rhs_pspecs,
+				                    ioclass->reference));
+			if(ioclass == NULL) {
+				if(errno == 0) errno = ESRCH;
+				return NULL;
+			}
 		}
 	}
 	if(ioclass->expr_type != A1TC_CLASSDEF) {
