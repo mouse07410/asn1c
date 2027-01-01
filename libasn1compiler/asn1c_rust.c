@@ -17,6 +17,13 @@
 #define rust_getpid() getpid()
 #endif
 
+/* Search directories without requiring enumeration permission where supported. */
+#ifdef O_SEARCH
+#define RUST_DIRECTORY_SEARCH O_SEARCH
+#else
+#define RUST_DIRECTORY_SEARCH (O_RDONLY | O_DIRECTORY)
+#endif
+
 /* Direct primitives and flat required-field UPER SEQUENCE use this backend. */
 #define RUST_CODEC_UPER ((uint64_t)A1C_GEN_UPER)
 #define RUST_CODEC_BER ((uint64_t)A1C_GEN_BER)
@@ -433,7 +440,7 @@ static int rust_write_per_oer(FILE *, const char *, const char *,
 static int rust_write_method_doc(FILE *, const char *, const char *,
                                  const char *, const char *, const char *);
 static int rust_write_manifest(asn1p_t *, const char *);
-static int rust_copy_file(const char *, const char *);
+static int rust_copy_file(int, const char *, const char *);
 static int rust_join(char *, size_t, const char *, const char *);
 static int rust_write_cargo(FILE *, int);
 static int rust_write_lib(asn1p_t *, const char *);
@@ -2957,12 +2964,14 @@ rust_write_xer_record_encode_fields(FILE *stream, asn1p_expr_t *expr) {
  * Emit one flat XER encoder method and its canonical record fields.
  * Inputs: stream receives Rust; expr owns validated record fields.
  * Returns zero or -1. Errors: method-doc, field, and output failures propagate.
- * Source: basic XER mapping. Version/date: 2026-11-01.
- * Responsible party: asn1c maintainers. History: extracted record body.
+ * Source: basic XER mapping. Version/date: 2027-01-01.
+ * Responsible party: asn1c maintainers. History: made the format argument type explicit.
  * Example: `encode_xer` emits one XML root and its selected fields.
  */
 static int
 rust_write_xer_record_encoder(FILE *stream, asn1p_expr_t *expr) {
+    size_t opening_tag_length = strlen(expr->Identifier) + 2;
+
     if(rust_write_method_doc(stream, "Encode this flat record as basic XER.",
         "`self` supplies fields; `limits` bounds output and work.",
         "Returns the complete XML bytes.",
@@ -2978,7 +2987,7 @@ rust_write_xer_record_encoder(FILE *stream, asn1p_expr_t *expr) {
         "        if writer.has_content_after(%zu) { writer.append(\"\n\")?; }\n"
         "        writer.append(\"</%s>\n\")?;\n"
         "        Ok(writer.finish())\n    }\n}\n\n",
-        strlen(expr->Identifier) + 2, expr->Identifier) < 0 ? -1 : 0;
+        opening_tag_length, expr->Identifier) < 0 ? -1 : 0;
 }
 
 /*
@@ -5874,42 +5883,94 @@ rust_manifest_path_allowed(const char *path) {
 }
 
 /*
- * Remove a private or prevalidated output directory without following links.
- * Parameters: path is the directory tree. Returns zero on complete removal,
- * otherwise -1. Original source: new Rust backend. Version/date: 0.1.0,
- * 2026-10-11. Responsible party: asn1c maintainers. History: staged-output
+ * Remove an output directory relative to its open parent without following links.
+ * Parameters: parent is the open directory descriptor; name is its
+ * entry; depth counts directories below the crate root. Returns zero when
+ * removed or absent, otherwise -1 with no exceptions. Source: Rust backend
+ * staged-output cleanup. Version/date: 2027-01-01. Responsible party: asn1c
+ * maintainers. History: descriptor-relative traversal and bounded recursion.
+ * Example: rust_remove_tree_at(crate_fd, "src", 1).
+ */
+static int
+rust_remove_tree_at(int parent, const char *name, unsigned depth) {
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    DIR *directory;
+    struct dirent *entry;
+    int failed = 0;
+    if(fd < 0) {
+        if(errno == ENOENT) return 0;
+        /* Unlink a leaf by name. Even if replaced with a link, its target is untouched. */
+        if(depth && (errno == ENOTDIR || errno == ELOOP)) {
+            return unlinkat(parent, name, 0) == 0 || errno == ENOENT ? 0 : -1;
+        }
+        return -1;
+    }
+
+    /* Generated projects have only src, runtime, and runtime/src below the root. */
+    directory = depth <= 2 ? fdopendir(fd) : NULL;
+    if(!directory) {
+        close(fd);
+        return -1;
+    }
+    for(;;) {
+        errno = 0;
+        entry = readdir(directory);
+        if(!entry) {
+            failed = errno != 0;
+            break;
+        }
+        if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        if(rust_remove_tree_at(fd, entry->d_name, depth + 1)) {
+            failed = 1;
+            break;
+        }
+    }
+    if(closedir(directory) != 0 || failed) return -1;
+    return unlinkat(parent, name, AT_REMOVEDIR) == 0 || errno == ENOENT ? 0 : -1;
+}
+
+/*
+ * Clean up a private stage or validated backup. Input: path is its crate root.
+ * Returns zero on removal or absence and -1 on an I/O failure or invalid root.
+ * Source: Rust backend staged-output cleanup. Version/date: 2027-01-01.
+ * Responsible party: asn1c maintainers. History: wrapper for descriptor-relative
  * cleanup. Example: rust_remove_tree(stage_path).
  */
 static int
 rust_remove_tree(const char *path) {
-    struct stat status;
-    DIR *directory;
-    struct dirent *entry;
-    if(lstat(path, &status) != 0) return errno == ENOENT ? 0 : -1;
-    if(S_ISLNK(status.st_mode)) return -1;
-    if(!S_ISDIR(status.st_mode)) return unlink(path);
-    directory = opendir(path);
-    if(!directory) return -1;
-    while((entry = readdir(directory))) {
-        char child[PATH_MAX];
-        if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
-            continue;
-        if(rust_join(child, sizeof(child), path, entry->d_name)
-           || rust_remove_tree(child)) {
-            closedir(directory);
-            return -1;
-        }
+    const char *separator = strrchr(path, '/');
+    const char *name = separator ? separator + 1 : path;
+    char parent_path[PATH_MAX];
+    const char *parent = ".";
+    int parent_fd;
+    int result;
+
+    /* Pin the parent so the same directory is used for traversal and final removal. */
+    if(separator == path) {
+        parent = "/";
+    } else if(separator) {
+        size_t length = (size_t)(separator - path);
+        if(length >= sizeof(parent_path)) return -1;
+        memcpy(parent_path, path, length);
+        parent_path[length] = '\0';
+        parent = parent_path;
     }
-    closedir(directory);
-    return rmdir(path);
+    if(!*name || !strcmp(name, ".") || !strcmp(name, "..")) return -1;
+    parent_fd = open(parent, RUST_DIRECTORY_SEARCH);
+    if(parent_fd < 0) return errno == ENOENT ? 0 : -1;
+    result = rust_remove_tree_at(parent_fd, name, 0);
+    close(parent_fd);
+    return result;
 }
 
 /*
  * Copy the fixed runtime crate file set without following source symlinks.
  * Parameters: source is rust/asn1c-runtime; destination is the staged runtime
- * directory. Returns zero or -1. Original source: new Rust backend. Version/
- * date: 0.1.0, 2026-10-11. Responsible party: asn1c maintainers. History:
- * initial vendored runtime support. Example: rust_copy_runtime(src, stage).
+ * directory. Returns zero or -1, with no exceptions. Source: Rust backend
+ * vendoring. Version/date: 2027-01-01. Responsible party: asn1c maintainers.
+ * History: pin the runtime root and src directory while copying the fixed asset set.
+ * Example: rust_copy_runtime(src, stage).
  */
 static int
 rust_copy_runtime(const char *source, const char *destination) {
@@ -5918,28 +5979,36 @@ rust_copy_runtime(const char *source, const char *destination) {
         "src/ber.rs",
         "src/cbor.rs", "src/jer.rs", "src/xer.rs", "src/aper.rs", "src/oer.rs", "src/uper_cursor.rs"
     };
-    struct stat status;
-    char source_src[PATH_MAX];
+    int root_fd;
+    int src_fd;
+    int result = 0;
     size_t i;
-    char source_file[PATH_MAX];
     char dest_file[PATH_MAX];
-    if(lstat(source, &status) != 0 || !S_ISDIR(status.st_mode)) {
+    root_fd = open(source, RUST_DIRECTORY_SEARCH | O_NOFOLLOW);
+    if(root_fd < 0) {
         fprintf(stderr, "asn1c: Rust runtime directory is unavailable: %s\n",
                 source);
         return -1;
     }
-    if(rust_join(source_src, sizeof(source_src), source, "src")
-       || lstat(source_src, &status) != 0 || !S_ISDIR(status.st_mode)) {
+    src_fd = openat(root_fd, "src", RUST_DIRECTORY_SEARCH | O_NOFOLLOW);
+    if(src_fd < 0) {
         fprintf(stderr, "asn1c: refusing unsafe Rust runtime source tree: %s\n",
                 source);
+        close(root_fd);
         return -1;
     }
+    /* Resolve only leaf names beneath one of the two checked directories. */
     for(i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
-        if(rust_join(source_file, sizeof(source_file), source, files[i])
-           || rust_join(dest_file, sizeof(dest_file), destination, files[i])
-           || rust_copy_file(source_file, dest_file)) return -1;
+        const char *name = strrchr(files[i], '/');
+        if(rust_join(dest_file, sizeof(dest_file), destination, files[i])
+           || rust_copy_file(name ? src_fd : root_fd, name ? name + 1 : files[i], dest_file)) {
+            result = -1;
+            break;
+        }
     }
-    return 0;
+    close(src_fd);
+    close(root_fd);
+    return result;
 }
 
 /*
@@ -14330,27 +14399,35 @@ rust_write_cargo(FILE *stream, int strict_mode) {
 }
 
 /*
- * Copy one regular runtime source file without following a final symlink.
- * Parameters: source and destination are explicit runtime file paths. Returns
- * zero or -1. Original source: new Rust backend. Version/date: 0.1.0,
- * 2026-10-11. Responsible party: asn1c maintainers. History: initial vendoring
- * helper. Example: rust_copy_file(runtime_source, staged_copy).
+ * Copy one regular runtime asset without following a symlink or waiting on a FIFO.
+ * Parameters: directory is an open runtime directory; name is the asset leaf;
+ * destination is the staged copy path. Returns zero or -1, with no exceptions.
+ * Source: Rust backend vendoring. Version/date: 2027-01-01. Responsible party:
+ * asn1c maintainers. History: validate and read the same opened file.
+ * Example: rust_copy_file(runtime_fd, "Cargo.toml", staged_copy).
  */
 static int
-rust_copy_file(const char *source, const char *destination) {
+rust_copy_file(int directory, const char *name, const char *destination) {
     struct stat status;
     FILE *input;
     FILE *output;
     char buffer[8192];
     size_t count;
     int failed = 0;
-    if(lstat(source, &status) != 0 || !S_ISREG(status.st_mode)) {
+    int fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+
+    /* Verify the descriptor before reading from it. */
+    if(fd < 0 || fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) {
         fprintf(stderr, "asn1c: refusing non-regular Rust runtime asset: %s\n",
-                source);
+                name);
+        if(fd >= 0) close(fd);
         return -1;
     }
-    input = fopen(source, "rb");
-    if(!input) return -1;
+    input = fdopen(fd, "rb");
+    if(!input) {
+        close(fd);
+        return -1;
+    }
     output = fopen(destination, "wb");
     if(!output) {
         fclose(input);

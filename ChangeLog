@@ -1,4 +1,7 @@
 Changes since v1.5.3:
+	* Harden Rust runtime asset copying and staged crate cleanup against
+	  filesystem path races. Make the generated XER record formatter's
+	  size argument explicit (CodeQL alerts #19, #20, #21, and #23).
 	* Bound C information-object type selector lookups by the class column
 	  count and share the checked lookup for both selector fields. Thanks
 	  to Javier (mr-j0nes) for the fix and regression test (PR #640).

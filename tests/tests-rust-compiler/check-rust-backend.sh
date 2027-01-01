@@ -280,10 +280,63 @@ grep -F 'cannot find the Rust runtime' \
     "$test_tmp/rejected-missing-runtime.log" >/dev/null
 test ! -e "$test_tmp/rejected-missing-runtime"
 
-# Generate and compare twice before Cargo creates any build-owned files.
+# Generate the baseline crate used to verify failed regeneration preserves files.
 rust_out="$test_tmp/generated-rust"
 "$asn1c_bin" --rust -S "$skeletons" -D "$rust_out" \
     "$test_srcdir/FirstSlice.asn1"
+
+# Validate the opened runtime asset before reading from it. Use an asset that
+# the CLI's early runtime discovery does not inspect.
+for runtime_asset in symlink-runtime fifo-runtime; do
+    asset_skeletons="$test_tmp/$runtime_asset/skeletons"
+    asset_runtime="$asset_skeletons/rust/asn1c-runtime"
+    asset_output="$test_tmp/$runtime_asset-output"
+    runtime_source="$top_srcdir/rust/asn1c-runtime"
+    mkdir -p "$asset_runtime"
+    cp -R "$runtime_source/Cargo.toml" "$runtime_source/README.md" \
+        "$runtime_source/LICENSE" "$runtime_source/src" "$asset_runtime/"
+    cp -R "$rust_out" "$asset_output"
+    rm "$asset_runtime/src/ber.rs"
+    if [ "$runtime_asset" = symlink-runtime ]; then
+        printf '%s\n' 'runtime sentinel' >"$test_tmp/runtime-sentinel"
+        ln -s "$test_tmp/runtime-sentinel" "$asset_runtime/src/ber.rs"
+    else
+        mkfifo "$asset_runtime/src/ber.rs"
+    fi
+    # Bound the wait so a regression that blocks opening the FIFO fails the test.
+    "$asn1c_bin" --rust -S "$asset_skeletons" -D "$asset_output" \
+        "$test_srcdir/FirstSlice.asn1" >"$test_tmp/$runtime_asset.log" 2>&1 &
+    asset_pid=$!
+    asset_finished=0
+    for wait_tick in 1 2 3 4 5; do
+        if ! kill -0 "$asset_pid" 2>/dev/null; then
+            asset_finished=1
+            break
+        fi
+        sleep 1
+    done
+    if [ "$asset_finished" -eq 0 ]; then
+        kill "$asset_pid" 2>/dev/null || true
+        wait "$asset_pid" 2>/dev/null || true
+        echo "FAIL: runtime asset validation blocked on $runtime_asset"
+        exit 1
+    fi
+    if wait "$asset_pid"; then
+        echo "FAIL: compiler accepted a non-regular Rust runtime asset"
+        exit 1
+    fi
+    grep -F 'refusing non-regular Rust runtime asset' \
+        "$test_tmp/$runtime_asset.log" >/dev/null
+    diff -r "$rust_out" "$asset_output"
+    set -- "$asset_output".asn1c-stage-*
+    if [ -e "$1" ]; then
+        echo "FAIL: failed generation left a private staging directory"
+        exit 1
+    fi
+done
+test "$(cat "$test_tmp/runtime-sentinel")" = 'runtime sentinel'
+
+# Compare twice before Cargo creates any build-owned files.
 for generated in Cargo.toml src/lib.rs src/first_slice.rs runtime/Cargo.toml \
     runtime/LICENSE runtime/src/lib.rs runtime/src/big_integer.rs runtime/src/cbor.rs \
     runtime/src/jer.rs runtime/src/aper.rs \
@@ -307,6 +360,11 @@ cp -R "$rust_out" "$test_tmp/first-generation"
     "$test_srcdir/FirstSlice.asn1"
 if ! diff -r "$rust_out" "$test_tmp/first-generation" >/dev/null; then
     echo "FAIL: Rust regeneration changed generated crate contents"
+    exit 1
+fi
+set -- "$rust_out".asn1c-backup-*
+if [ -e "$1" ]; then
+    echo "FAIL: successful regeneration left a backup directory"
     exit 1
 fi
 
